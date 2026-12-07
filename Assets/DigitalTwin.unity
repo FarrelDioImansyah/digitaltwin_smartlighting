@@ -14311,10 +14311,18 @@ PrefabInstance:
       propertyPath: m_LocalEulerAnglesHint.z
       value: 0
       objectReference: {fileID: 0}
+    - target: {fileID: -5094067903517675252, guid: 015cb27c19c28504690980f86f2a6768, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 2100000, guid: 70089f48f55cc1c4bb65fb54eb977a9a, type: 2}
     - target: {fileID: 919132149155446097, guid: 015cb27c19c28504690980f86f2a6768, type: 3}
       propertyPath: m_Name
       value: PascaSAW
       objectReference: {fileID: 0}
+    - target: {fileID: 4539762575338679929, guid: 015cb27c19c28504690980f86f2a6768, type: 3}
+      propertyPath: m_Materials.Array.data[0]
+      value: 
+      objectReference: {fileID: 2100000, guid: d7f3c6906ef16694f927f5fce22ee73e, type: 2}
     m_RemovedComponents: []
     m_RemovedGameObjects: []
     m_AddedGameObjects: []

@@ -28,6 +28,14 @@ Material:
         m_Scale: {x: 1, y: 1}
         m_Offset: {x: 0, y: 0}
     m_Ints: []
-    m_Floats: []
-    m_Colors: []
+    m_Floats:
+    - _EdgeHighlight: 0.04
+    - _MetallicGrain: 0.05
+    - _PanelHeight: 2
+    - _PanelWidth: 2
+    - _SatinGloss: 0.12
+    - _SeamWidth: 0.03
+    m_Colors:
+    - _PanelColor: {r: 0.78, g: 0.8, b: 0.82, a: 1}
+    - _SeamColor: {r: 0.52, g: 0.53999996, b: 0.56999993, a: 1}
   m_BuildTextureStacks: []
