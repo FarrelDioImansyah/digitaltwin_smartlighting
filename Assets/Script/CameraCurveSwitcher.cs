@@ -6,10 +6,20 @@ using TMPro; // Wajib untuk TextMeshPro Dropdown
 public class CameraCurveSwitcher : MonoBehaviour
 {
     [System.Serializable]
+    public class CameraWaypoint
+    {
+        public Transform targetPoint;
+
+        [Tooltip("Kecepatan rata-rata dari titik sebelumnya menuju waypoint ini (unit/detik)")]
+        [Min(0.01f)]
+        public float kecepatan = 2f;
+    }
+
+    [System.Serializable]
     public class CameraAnglePath
     {
         public string namaAngle = "Angle Baru";
-        [Tooltip("Titik tujuan akhir kamera (Empty GameObject)")]
+        [Tooltip("Titik awal sekaligus titik akhir rute berulang (Empty GameObject)")]
         public Transform targetPoint;
 
         [Tooltip("Titik kontrol 1 untuk menarik lengkungan keluar dari posisi awal")]
@@ -20,6 +30,24 @@ public class CameraCurveSwitcher : MonoBehaviour
 
         [Tooltip("Durasi perjalanan kamera di jalur ini (detik)")]
         public float durasiGerak = 2.5f;
+
+        [Tooltip("Waypoint berurutan yang dilalui kamera sebelum kembali ke targetPoint")]
+        public List<CameraWaypoint> waypointOtomatis = new List<CameraWaypoint>();
+
+        [Tooltip("Objek yang disorot kamera saat angle ini aktif (opsional)")]
+        public Transform targetSorot;
+
+        [Tooltip("Durasi kamera mulai mengarah ke target sorot sebelum bergerak")]
+        [Min(0f)]
+        public float durasiPutarKeTargetSorot = 0.8f;
+
+        [Tooltip("Kecepatan rata-rata dari waypoint terakhir menuju targetPoint (unit/detik)")]
+        [Min(0.01f)]
+        public float kecepatanKeTitikAkhir = 2f;
+
+        [Tooltip("Durasi animasi berputar di waypoint terakhir sebelum bergerak ke targetPoint")]
+        [Min(0f)]
+        public float durasiPutarKeTitikAkhir = 0.8f;
     }
 
     [Header("Daftar Angle & Jalur Curve")]
@@ -61,12 +89,19 @@ public class CameraCurveSwitcher : MonoBehaviour
     [Tooltip("Durasi transisi halus saat kembali ke mode orbit 360° (detik)")]
     public float durasiKembaliOrbit = 2f;
 
+    [Header("Pengaturan Sorot Otomatis")]
+    [Tooltip("Kecepatan kamera mengarah ke target sorot (derajat/detik); 0 untuk langsung")]
+    [Min(0f)]
+    public float kecepatanSorot = 360f;
+
     private int currentIndex = -1;
     private bool isOrbiting = false;
     private float currentOrbitAngle = 0f;
     private Vector3 resolvedOrbitCenter = Vector3.zero;
+    private Transform currentTargetSorot;
     private Coroutine activeMoveCoroutine;
     private Coroutine autoSwitchCoroutine;
+    private Coroutine waypointCoroutine;
 
     void Start()
     {
@@ -92,6 +127,7 @@ public class CameraCurveSwitcher : MonoBehaviour
         else if (daftarAngle.Count > 0 && daftarAngle[0].targetPoint != null)
         {
             currentIndex = 0;
+            currentTargetSorot = daftarAngle[0].targetSorot;
             // Set posisi & rotasi awal kamera sesuai angle pertama
             transform.position = daftarAngle[0].targetPoint.position;
             transform.rotation = daftarAngle[0].targetPoint.rotation;
@@ -112,6 +148,19 @@ public class CameraCurveSwitcher : MonoBehaviour
             transform.position = orbitPos;
             transform.rotation = orbitRot;
         }
+    }
+
+    void LateUpdate()
+    {
+        if (currentTargetSorot == null) return;
+
+        Vector3 direction = currentTargetSorot.position - transform.position;
+        if (direction.sqrMagnitude <= 0.0001f) return;
+
+        Quaternion targetRotation = Quaternion.LookRotation(direction, Vector3.up);
+        transform.rotation = kecepatanSorot <= 0f
+            ? targetRotation
+            : Quaternion.RotateTowards(transform.rotation, targetRotation, kecepatanSorot * Time.deltaTime);
     }
 
     Vector3 CalculateDefaultOrbitCenter()
@@ -258,10 +307,18 @@ public class CameraCurveSwitcher : MonoBehaviour
     // Mengaktifkan kembali mode kamera orbit 360° secara halus
     public void MulaiOrbit360()
     {
+        currentTargetSorot = null;
+
         if (autoSwitchCoroutine != null)
         {
             StopCoroutine(autoSwitchCoroutine);
             autoSwitchCoroutine = null;
+        }
+
+        if (waypointCoroutine != null)
+        {
+            StopCoroutine(waypointCoroutine);
+            waypointCoroutine = null;
         }
 
         if (isOrbiting && activeMoveCoroutine == null) return;
@@ -333,17 +390,171 @@ public class CameraCurveSwitcher : MonoBehaviour
             autoSwitchCoroutine = null;
         }
 
+        if (waypointCoroutine != null)
+        {
+            StopCoroutine(waypointCoroutine);
+            waypointCoroutine = null;
+        }
+
         // Hentikan pergerakan curve yang sedang berjalan agar tidak tabrakan
         if (activeMoveCoroutine != null)
         {
             StopCoroutine(activeMoveCoroutine);
+            activeMoveCoroutine = null;
         }
 
         isOrbiting = false;
         currentIndex = targetIndex;
+        currentTargetSorot = daftarAngle[targetIndex].targetSorot;
         SyncDropdownUI();
 
-        activeMoveCoroutine = StartCoroutine(MoveAlongCurve(daftarAngle[targetIndex]));
+        activeMoveCoroutine = StartCoroutine(MoveToAngleAndFollowWaypoints(daftarAngle[targetIndex]));
+    }
+
+    IEnumerator MoveToAngleAndFollowWaypoints(CameraAnglePath path)
+    {
+        if (path.targetPoint == null)
+        {
+            activeMoveCoroutine = null;
+            yield break;
+        }
+
+        if (path.targetSorot != null)
+        {
+            currentTargetSorot = null;
+            yield return TurnTowardPoint(
+                path.targetSorot.position - transform.position,
+                path.durasiPutarKeTargetSorot);
+            currentTargetSorot = path.targetSorot;
+        }
+
+        yield return MoveAlongCurve(path);
+        activeMoveCoroutine = null;
+
+        if (path.waypointOtomatis != null && path.waypointOtomatis.Count > 0)
+        {
+            waypointCoroutine = StartCoroutine(FollowWaypoints(path));
+        }
+    }
+
+    IEnumerator FollowWaypoints(CameraAnglePath path)
+    {
+        while (true)
+        {
+            for (int i = 0; i < path.waypointOtomatis.Count; i++)
+            {
+                CameraWaypoint waypoint = path.waypointOtomatis[i];
+                if (waypoint == null || waypoint.targetPoint == null) continue;
+
+                if (!IsValidSpeed(waypoint.kecepatan))
+                {
+                    Debug.LogError($"Kecepatan waypoint pada angle '{path.namaAngle}' harus lebih besar dari 0.", this);
+                    waypointCoroutine = null;
+                    yield break;
+                }
+
+                yield return MoveToWaypoint(waypoint.targetPoint, waypoint.kecepatan);
+            }
+
+            if (path.targetPoint != null)
+            {
+                if (!IsValidSpeed(path.kecepatanKeTitikAkhir))
+                {
+                    Debug.LogError($"Kecepatan ke titik akhir pada angle '{path.namaAngle}' harus lebih besar dari 0.", this);
+                    waypointCoroutine = null;
+                    yield break;
+                }
+
+                yield return TurnTowardPoint(
+                    path.targetPoint.position - transform.position,
+                    path.durasiPutarKeTitikAkhir);
+                yield return MoveToWaypoint(path.targetPoint, path.kecepatanKeTitikAkhir, false);
+            }
+
+            yield return null;
+        }
+    }
+
+    bool IsValidSpeed(float speed)
+    {
+        return speed > 0f && !float.IsNaN(speed) && !float.IsInfinity(speed);
+    }
+
+    IEnumerator TurnTowardPoint(Vector3 direction, float duration)
+    {
+        if (direction.sqrMagnitude <= 0.0001f)
+        {
+            yield break;
+        }
+
+        Quaternion startRotation = transform.rotation;
+        Quaternion targetRotation = Quaternion.LookRotation(direction.normalized, Vector3.up);
+
+        if (duration <= 0f)
+        {
+            transform.rotation = targetRotation;
+            yield break;
+        }
+
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float smoothT = Mathf.SmoothStep(0f, 1f, t);
+            transform.rotation = Quaternion.Slerp(startRotation, targetRotation, smoothT);
+            yield return null;
+        }
+
+        transform.rotation = targetRotation;
+    }
+
+    IEnumerator MoveToWaypoint(Transform waypoint, float speed, bool rotateWhileMoving = true)
+    {
+        Vector3 startPos = transform.position;
+        Quaternion startRot = transform.rotation;
+        Vector3 endPos = waypoint.position;
+        Quaternion endRot = waypoint.rotation;
+        Vector3 movement = endPos - startPos;
+        float distance = movement.magnitude;
+        float duration = distance / speed;
+
+        if (rotateWhileMoving && currentTargetSorot == null && distance > 0.0001f &&
+            Vector3.Dot(endRot * Vector3.forward, movement / distance) < 0f)
+        {
+            endRot = Quaternion.LookRotation(-(endRot * Vector3.forward), endRot * Vector3.up);
+        }
+
+        if (duration <= 0.0001f)
+        {
+            transform.position = endPos;
+            if (rotateWhileMoving && currentTargetSorot == null)
+            {
+                transform.rotation = endRot;
+            }
+            yield break;
+        }
+
+        float elapsed = 0f;
+        while (elapsed < duration)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float smoothT = Mathf.SmoothStep(0f, 1f, t);
+
+            transform.position = Vector3.Lerp(startPos, endPos, smoothT);
+            if (rotateWhileMoving && currentTargetSorot == null)
+            {
+                transform.rotation = Quaternion.Slerp(startRot, endRot, smoothT);
+            }
+            yield return null;
+        }
+
+        transform.position = endPos;
+        if (rotateWhileMoving && currentTargetSorot == null)
+        {
+            transform.rotation = endRot;
+        }
     }
 
     // Fungsi opsional jika ingin memakai tombol UI "Next" & "Previous"
@@ -390,6 +601,7 @@ public class CameraCurveSwitcher : MonoBehaviour
 
             isOrbiting = false;
             currentIndex = nextIndex;
+            currentTargetSorot = daftarAngle[nextIndex].targetSorot;
             SyncDropdownUI();
 
             activeMoveCoroutine = StartCoroutine(MoveAlongCurve(daftarAngle[nextIndex]));
@@ -426,13 +638,19 @@ public class CameraCurveSwitcher : MonoBehaviour
             float smoothT = Mathf.SmoothStep(0f, 1f, t);
 
             transform.position = CalculateCubicBezier(smoothT, p0, p1, p2, p3);
-            transform.rotation = Quaternion.Slerp(startRot, endRot, smoothT);
+            if (currentTargetSorot == null)
+            {
+                transform.rotation = Quaternion.Slerp(startRot, endRot, smoothT);
+            }
 
             yield return null;
         }
 
         transform.position = p3;
-        transform.rotation = endRot;
+        if (currentTargetSorot == null)
+        {
+            transform.rotation = endRot;
+        }
         activeMoveCoroutine = null;
     }
 
@@ -473,7 +691,26 @@ public class CameraCurveSwitcher : MonoBehaviour
             }
         }
 
-        if (daftarAngle == null || daftarAngle.Count < 2) return;
+        if (daftarAngle == null) return;
+
+        for (int i = 0; i < daftarAngle.Count; i++)
+        {
+            CameraAnglePath path = daftarAngle[i];
+            if (path.targetPoint == null || path.waypointOtomatis == null || path.waypointOtomatis.Count == 0) continue;
+
+            Gizmos.color = Color.magenta;
+            Vector3 previousPoint = path.targetPoint.position;
+            foreach (CameraWaypoint waypoint in path.waypointOtomatis)
+            {
+                if (waypoint == null || waypoint.targetPoint == null) continue;
+                Gizmos.DrawLine(previousPoint, waypoint.targetPoint.position);
+                Gizmos.DrawSphere(waypoint.targetPoint.position, 0.2f);
+                previousPoint = waypoint.targetPoint.position;
+            }
+            Gizmos.DrawLine(previousPoint, path.targetPoint.position);
+        }
+
+        if (daftarAngle.Count < 2) return;
 
         for (int i = 0; i < daftarAngle.Count; i++)
         {

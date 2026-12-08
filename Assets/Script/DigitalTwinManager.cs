@@ -38,6 +38,7 @@ public class DigitalTwinManager : MonoBehaviour
     public int luxTerangMasuk = 350;
     private float timerTanpaGerakan = 0f;
     private bool localPrevIsGelap = false;
+    private bool avatarDikendalikanSimulasiBerjalan;
     private bool statusGedung1Aktif = false;
     private bool statusGedung2Aktif = false;
     private SmartLightingData lastData;
@@ -275,7 +276,7 @@ public class DigitalTwinManager : MonoBehaviour
         SetLampuGedung(lampuGedung1, meshLampuGedung1, statusGedung1Aktif);
         SetLampuGedung(lampuGedung2, meshLampuGedung2, statusGedung2Aktif);
 
-        if (avatarManusiaSelasar != null)
+        if (avatarManusiaSelasar != null && !avatarDikendalikanSimulasiBerjalan)
         {
             bool adaOrangDiKoridor = !siangDiUnity && (SudahTerimaDataMqtt
                 ? (lastData.pir == 1 || lastData.latch)
@@ -473,6 +474,11 @@ public class DigitalTwinManager : MonoBehaviour
         }
 
         UpdateLogikaTimeoutUnity();
+    }
+
+    public void AturAvatarSimulasiBerjalan(bool aktif)
+    {
+        avatarDikendalikanSimulasiBerjalan = aktif;
     }
 
     public void SinkronkanSuasanaLokal(int luxBaru, bool gelap)

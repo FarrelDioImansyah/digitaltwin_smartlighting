@@ -1,5 +1,10 @@
+using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.Animations;
+using UnityEngine.EventSystems;
 using UnityEngine.Events;
+using UnityEngine.Playables;
 using UnityEngine.UI;
 using TMPro;
 
@@ -54,6 +59,15 @@ public class SmartLightingControlPanel : MonoBehaviour
     public Button btnSimPir;
     public TMP_Text txtSimPir;
 
+    [Header("Simulasi Karakter Berjalan (Opsional)")]
+    public GameObject prefabKarakterBerjalan;
+    public AnimationClip clipJalan;
+    public Avatar avatarKarakter;
+    public Transform titikMulaiJalan;
+    public Transform titikAkhirJalan;
+    [Min(0.1f)]
+    public float kecepatanJalan = 2.5f;
+
     [Header("Highlight Warna Tombol (Opsional)")]
     public bool ubahWarnaTombolAktif = true;
     public Color warnaTombolNormal = new Color(0.21f, 0.26f, 0.35f, 1f);
@@ -67,6 +81,19 @@ public class SmartLightingControlPanel : MonoBehaviour
     private bool isPanelOpen;
     private bool localGelap = true;
     private int localPir = 0;
+    private readonly HashSet<Button> hoverableButtons = new HashSet<Button>();
+    private readonly HashSet<Button> hoveredButtons = new HashSet<Button>();
+    private readonly Dictionary<Button, Color> buttonBaseColors = new Dictionary<Button, Color>();
+    private readonly HashSet<PIRMotionTrigger> activePirTriggers = new HashSet<PIRMotionTrigger>();
+    private GameObject karakterBerjalan;
+    private Rigidbody rigidbodyKarakterBerjalan;
+    private Coroutine simulasiGerakanCoroutine;
+    private PlayableGraph graphJalan;
+    private AnimationClipPlayable playableJalan;
+    private double waktuAnimasiJalan;
+    private Vector3 posisiSpawnKarakter;
+    private Quaternion rotasiSpawnKarakter;
+    private bool posisiSpawnTersimpan;
 
     void Start()
     {
@@ -111,6 +138,13 @@ public class SmartLightingControlPanel : MonoBehaviour
         BindButton(btnG2Off, OnClickGedung2Off, nameof(OnClickGedung2Off));
         BindButton(btnG2Auto, OnClickGedung2Auto, nameof(OnClickGedung2Auto));
 
+        RegisterButtonHover(btnG1On);
+        RegisterButtonHover(btnG1Off);
+        RegisterButtonHover(btnG1Auto);
+        RegisterButtonHover(btnG2On);
+        RegisterButtonHover(btnG2Off);
+        RegisterButtonHover(btnG2Auto);
+
         BindButton(btnSimGelap, ToggleSimulasiGelap, nameof(ToggleSimulasiGelap));
         BindButton(btnSimPir, ToggleSimulasiPir, nameof(ToggleSimulasiPir));
 
@@ -128,6 +162,58 @@ public class SmartLightingControlPanel : MonoBehaviour
             {
                 sliderWaktu.onValueChanged.AddListener(OnSliderWaktuChanged);
             }
+        }
+    }
+
+    void RegisterButtonHover(Button button)
+    {
+        if (button == null || !hoverableButtons.Add(button)) return;
+
+        Graphic targetGraphic = button.targetGraphic;
+        if (targetGraphic == null)
+        {
+            hoverableButtons.Remove(button);
+            return;
+        }
+
+        buttonBaseColors[button] = targetGraphic.color;
+
+        EventTrigger trigger = button.GetComponent<EventTrigger>();
+        if (trigger == null)
+        {
+            trigger = button.gameObject.AddComponent<EventTrigger>();
+        }
+
+        if (trigger.triggers == null)
+        {
+            trigger.triggers = new List<EventTrigger.Entry>();
+        }
+
+        EventTrigger.Entry pointerEnter = new EventTrigger.Entry
+        {
+            eventID = EventTriggerType.PointerEnter
+        };
+        pointerEnter.callback.AddListener(_ => hoveredButtons.Add(button));
+        trigger.triggers.Add(pointerEnter);
+
+        EventTrigger.Entry pointerExit = new EventTrigger.Entry
+        {
+            eventID = EventTriggerType.PointerExit
+        };
+        pointerExit.callback.AddListener(_ => hoveredButtons.Remove(button));
+        trigger.triggers.Add(pointerExit);
+    }
+
+    void LateUpdate()
+    {
+        foreach (Button button in hoverableButtons)
+        {
+            if (button == null || button.targetGraphic == null) continue;
+            if (!buttonBaseColors.TryGetValue(button, out Color baseColor)) continue;
+
+            button.targetGraphic.color = hoveredButtons.Contains(button)
+                ? Color.Lerp(baseColor, Color.white, 0.5f)
+                : baseColor;
         }
     }
 
@@ -183,6 +269,35 @@ public class SmartLightingControlPanel : MonoBehaviour
     public void OnClickGedung2On() => Kendalikan(2, "MAN-ON", cmdGedung2On);
     public void OnClickGedung2Off() => Kendalikan(2, "MAN-OFF", cmdGedung2Off);
     public void OnClickGedung2Auto() => Kendalikan(2, "AUTO", cmdGedung2Auto);
+
+    public void ToggleGedungManual(int nomorGedung)
+    {
+        if (manager == null)
+        {
+            manager = FindObjectOfType<DigitalTwinManager>();
+        }
+
+        if (manager == null)
+        {
+            Debug.LogError("DigitalTwinManager tidak ditemukan; saklar fisik tidak dapat mengubah mode lampu.", this);
+            return;
+        }
+
+        if (nomorGedung == 1)
+        {
+            if (manager.IsGedung1Aktif) OnClickGedung1Off();
+            else OnClickGedung1On();
+        }
+        else if (nomorGedung == 2)
+        {
+            if (manager.IsGedung2Aktif) OnClickGedung2Off();
+            else OnClickGedung2On();
+        }
+        else
+        {
+            Debug.LogError($"Nomor gedung saklar tidak valid: {nomorGedung}. Gunakan 1 atau 2.", this);
+        }
+    }
 
     public void OnClickWaktuSiang()
     {
@@ -243,12 +358,272 @@ public class SmartLightingControlPanel : MonoBehaviour
 
     public void ToggleSimulasiPir()
     {
+        if (simulasiGerakanCoroutine != null)
+        {
+            StopCoroutine(simulasiGerakanCoroutine);
+            simulasiGerakanCoroutine = null;
+            StopAnimasiJalan();
+            manager.AturAvatarSimulasiBerjalan(false);
+            SetStatusPirLokal(0);
+            return;
+        }
+
+        if (prefabKarakterBerjalan != null)
+        {
+            MulaiSimulasiGerakan();
+            return;
+        }
+
+        Debug.LogWarning(
+            "Prefab Karakter Berjalan belum diisi pada Smart Lighting Control Panel. Tombol PIR hanya menjalankan simulasi manual.",
+            this);
         localPir = (localPir == 1) ? 0 : 1;
         if (manager != null)
         {
             manager.SimulasikanSensorLokal(localGelap, localPir);
         }
         RefreshUI();
+    }
+
+    void MulaiSimulasiGerakan()
+    {
+        if (manager == null)
+        {
+            manager = FindObjectOfType<DigitalTwinManager>();
+        }
+
+        if (manager == null)
+        {
+            Debug.LogError("DigitalTwinManager tidak ditemukan; simulasi jalan tidak dapat dimulai.", this);
+            return;
+        }
+
+        if (manager.SudahTerimaDataMqtt)
+        {
+            Debug.LogWarning("Simulasi PIR lokal tidak dijalankan saat status PIR berasal dari MQTT.", this);
+            return;
+        }
+
+        if (titikMulaiJalan == null && manager.avatarManusiaSelasar != null)
+        {
+            titikMulaiJalan = manager.avatarManusiaSelasar.transform;
+        }
+
+        if (titikAkhirJalan == null)
+        {
+            GameObject sensorGerak = GameObject.Find("Sensor Gerak");
+            if (sensorGerak != null)
+            {
+                titikAkhirJalan = sensorGerak.transform;
+            }
+        }
+
+        if (titikMulaiJalan == null || titikAkhirJalan == null)
+        {
+            Debug.LogError("Titik mulai atau titik akhir karakter belum ditentukan.", this);
+            return;
+        }
+
+        if (kecepatanJalan <= 0f || float.IsNaN(kecepatanJalan) || float.IsInfinity(kecepatanJalan))
+        {
+            Debug.LogError("Kecepatan jalan karakter harus lebih besar dari 0.", this);
+            return;
+        }
+
+        if (!posisiSpawnTersimpan)
+        {
+            posisiSpawnKarakter = titikMulaiJalan.position;
+            rotasiSpawnKarakter = titikMulaiJalan.rotation;
+            posisiSpawnTersimpan = true;
+        }
+
+        if (karakterBerjalan == null)
+        {
+            karakterBerjalan = Instantiate(prefabKarakterBerjalan, posisiSpawnKarakter, rotasiSpawnKarakter);
+            if (manager.avatarManusiaSelasar != null)
+            {
+                manager.avatarManusiaSelasar.SetActive(false);
+            }
+            manager.avatarManusiaSelasar = karakterBerjalan;
+        }
+        else
+        {
+            karakterBerjalan.transform.SetPositionAndRotation(posisiSpawnKarakter, rotasiSpawnKarakter);
+        }
+
+        SiapkanColliderKarakter();
+        manager.AturAvatarSimulasiBerjalan(true);
+        karakterBerjalan.SetActive(true);
+        MulaiAnimasiJalan();
+
+        Vector3 tujuan = titikAkhirJalan.position;
+        tujuan.y = posisiSpawnKarakter.y;
+        activePirTriggers.Clear();
+        localPir = 0;
+        manager.SimulasikanSensorLokal(localGelap, localPir);
+        RefreshUI();
+        simulasiGerakanCoroutine = StartCoroutine(JalankanKarakterKeTitik(tujuan));
+    }
+
+    void SiapkanColliderKarakter()
+    {
+        if (karakterBerjalan.GetComponentInChildren<Collider>(true) == null)
+        {
+            Vector3 skala = karakterBerjalan.transform.lossyScale;
+            float skalaX = Mathf.Max(Mathf.Abs(skala.x), 0.001f);
+            float skalaY = Mathf.Max(Mathf.Abs(skala.y), 0.001f);
+            float skalaZ = Mathf.Max(Mathf.Abs(skala.z), 0.001f);
+            CapsuleCollider capsule = karakterBerjalan.AddComponent<CapsuleCollider>();
+            capsule.height = 1.8f / skalaY;
+            capsule.radius = 0.35f / Mathf.Max(skalaX, skalaZ);
+            capsule.center = new Vector3(0f, 0.9f / skalaY, 0f);
+        }
+
+        rigidbodyKarakterBerjalan = karakterBerjalan.GetComponent<Rigidbody>();
+        if (rigidbodyKarakterBerjalan == null)
+        {
+            rigidbodyKarakterBerjalan = karakterBerjalan.AddComponent<Rigidbody>();
+        }
+
+        rigidbodyKarakterBerjalan.isKinematic = true;
+        rigidbodyKarakterBerjalan.useGravity = false;
+    }
+
+    void MulaiAnimasiJalan()
+    {
+        if (clipJalan == null)
+        {
+            Debug.LogWarning("Clip Jalan belum diisi; karakter akan bergerak tanpa animasi berjalan.", this);
+            return;
+        }
+
+        Animator animator = karakterBerjalan.GetComponentInChildren<Animator>();
+        if (animator == null)
+        {
+            animator = karakterBerjalan.AddComponent<Animator>();
+        }
+
+        if (animator.avatar == null && avatarKarakter != null)
+        {
+            animator.avatar = avatarKarakter;
+        }
+
+        if (animator.avatar == null)
+        {
+            Debug.LogWarning("Avatar karakter belum diisi; periksa rig model Walking sebelum memakai animasi.", this);
+        }
+
+        animator.applyRootMotion = false;
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+        StopAnimasiJalan();
+        graphJalan = PlayableGraph.Create("Simulasi Karakter Berjalan");
+        playableJalan = AnimationClipPlayable.Create(graphJalan, clipJalan);
+        playableJalan.SetSpeed(0);
+        waktuAnimasiJalan = 0;
+        AnimationPlayableOutput output = AnimationPlayableOutput.Create(graphJalan, "Animasi Jalan", animator);
+        output.SetSourcePlayable(playableJalan);
+        graphJalan.Play();
+    }
+
+    IEnumerator JalankanKarakterKeTitik(Vector3 tujuan)
+    {
+        yield return new WaitForFixedUpdate();
+
+        while (Vector3.Distance(karakterBerjalan.transform.position, tujuan) > 0.05f)
+        {
+            if (playableJalan.IsValid() && clipJalan != null && clipJalan.length > 0f)
+            {
+                waktuAnimasiJalan = (waktuAnimasiJalan + Time.fixedDeltaTime) % clipJalan.length;
+                playableJalan.SetTime(waktuAnimasiJalan);
+            }
+
+            Vector3 arah = tujuan - karakterBerjalan.transform.position;
+            arah.y = 0f;
+            if (arah.sqrMagnitude > 0.0001f)
+            {
+                Quaternion arahHadap = Quaternion.LookRotation(arah.normalized, Vector3.up);
+                Quaternion rotasiBaru = Quaternion.RotateTowards(
+                    karakterBerjalan.transform.rotation,
+                    arahHadap,
+                    540f * Time.fixedDeltaTime);
+                rigidbodyKarakterBerjalan.MoveRotation(rotasiBaru);
+            }
+
+            Vector3 posisiBaru = Vector3.MoveTowards(
+                karakterBerjalan.transform.position,
+                tujuan,
+                kecepatanJalan * Time.fixedDeltaTime);
+            rigidbodyKarakterBerjalan.MovePosition(posisiBaru);
+            yield return new WaitForFixedUpdate();
+        }
+
+        rigidbodyKarakterBerjalan.position = tujuan;
+        StopAnimasiJalan();
+        manager.AturAvatarSimulasiBerjalan(false);
+        SetStatusPirLokal(0);
+        simulasiGerakanCoroutine = null;
+    }
+
+    public void SetPirDariTrigger(PIRMotionTrigger sumber, bool terdeteksi)
+    {
+        if (manager == null)
+        {
+            manager = FindObjectOfType<DigitalTwinManager>();
+        }
+
+        if (manager == null)
+        {
+            Debug.LogError("DigitalTwinManager tidak ditemukan; trigger PIR tidak dapat mengubah status sensor.", this);
+            return;
+        }
+
+        if (manager.SudahTerimaDataMqtt)
+        {
+            Debug.LogWarning("Trigger PIR lokal tidak dijalankan saat status sensor berasal dari MQTT.", this);
+            return;
+        }
+
+        if (terdeteksi)
+        {
+            activePirTriggers.Add(sumber);
+        }
+        else
+        {
+            activePirTriggers.Remove(sumber);
+        }
+
+        SetStatusPirLokal(activePirTriggers.Count > 0 ? 1 : 0);
+    }
+
+    void SetStatusPirLokal(int status)
+    {
+        localPir = status;
+        if (manager != null)
+        {
+            manager.SimulasikanSensorLokal(localGelap, localPir);
+        }
+        RefreshUI();
+    }
+
+    void StopAnimasiJalan()
+    {
+        if (graphJalan.IsValid())
+        {
+            graphJalan.Stop();
+            graphJalan.Destroy();
+        }
+        playableJalan = default(AnimationClipPlayable);
+        waktuAnimasiJalan = 0;
+    }
+
+    void OnDestroy()
+    {
+        StopAnimasiJalan();
+        if (manager != null)
+        {
+            manager.AturAvatarSimulasiBerjalan(false);
+        }
     }
 
     void Kendalikan(int gedung, string modeTarget, string mqttCmd)
@@ -435,6 +810,10 @@ public class SmartLightingControlPanel : MonoBehaviour
         Image img = btn.GetComponent<Image>();
         if (img != null)
         {
+            if (hoverableButtons.Contains(btn))
+            {
+                buttonBaseColors[btn] = color;
+            }
             img.color = color;
         }
     }
