@@ -7,7 +7,7 @@ public class PIRMotionTrigger : MonoBehaviour
     public SmartLightingControlPanel controlPanel;
     public DigitalTwinManager manager;
 
-    private readonly HashSet<Collider> collidersBeruangDiDalam = new HashSet<Collider>();
+    private readonly HashSet<Collider> collidersPemainDiDalam = new HashSet<Collider>();
 
     void Awake()
     {
@@ -15,6 +15,12 @@ public class PIRMotionTrigger : MonoBehaviour
         if (!triggerCollider.isTrigger)
         {
             Debug.LogError("Collider PIR harus mengaktifkan Is Trigger.", this);
+        }
+        else if (GetComponent<Rigidbody>() == null)
+        {
+            Rigidbody body = gameObject.AddComponent<Rigidbody>();
+            body.isKinematic = true;
+            body.useGravity = false;
         }
 
         if (controlPanel == null)
@@ -30,12 +36,12 @@ public class PIRMotionTrigger : MonoBehaviour
 
     void OnTriggerEnter(Collider other)
     {
-        if (!BeruangSimulasi(other) || !collidersBeruangDiDalam.Add(other))
+        if (!PemainValid(other) || !collidersPemainDiDalam.Add(other))
         {
             return;
         }
 
-        if (collidersBeruangDiDalam.Count == 1)
+        if (collidersPemainDiDalam.Count == 1)
         {
             KirimStatusPir(true);
         }
@@ -43,22 +49,46 @@ public class PIRMotionTrigger : MonoBehaviour
 
     void OnTriggerExit(Collider other)
     {
-        if (!collidersBeruangDiDalam.Remove(other))
+        if (!collidersPemainDiDalam.Remove(other))
         {
             return;
         }
 
-        if (collidersBeruangDiDalam.Count == 0)
+        if (collidersPemainDiDalam.Count == 0)
         {
             KirimStatusPir(false);
         }
     }
 
-    bool BeruangSimulasi(Collider other)
+    bool PemainValid(Collider other)
     {
         GameObject karakter = manager != null ? manager.avatarManusiaSelasar : null;
-        return karakter != null &&
-            (other.transform == karakter.transform || other.transform.IsChildOf(karakter.transform));
+        if (karakter != null &&
+            (other.transform == karakter.transform || other.transform.IsChildOf(karakter.transform)))
+        {
+            return true;
+        }
+
+        FirstPersonExploreController explorer = other.GetComponentInParent<FirstPersonExploreController>();
+        return explorer != null && explorer.SedangMenjelajah;
+    }
+
+    public void LepaskanPemain(Transform sumber)
+    {
+        if (sumber == null)
+        {
+            return;
+        }
+
+        int removed = collidersPemainDiDalam.RemoveWhere(
+            collider => collider == null ||
+                collider.transform == sumber ||
+                collider.transform.IsChildOf(sumber));
+
+        if (removed > 0 && collidersPemainDiDalam.Count == 0)
+        {
+            KirimStatusPir(false);
+        }
     }
 
     void KirimStatusPir(bool terdeteksi)

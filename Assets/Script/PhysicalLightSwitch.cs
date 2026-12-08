@@ -83,6 +83,11 @@ public class PhysicalLightSwitch : MonoBehaviour
     {
         if (EventSystem.current != null && EventSystem.current.IsPointerOverGameObject()) return;
 
+        InteractFromExplorer();
+    }
+
+    public void InteractFromExplorer()
+    {
         if (controlPanel == null)
         {
             Debug.LogError($"SmartLightingControlPanel belum dihubungkan pada saklar '{name}'.", this);

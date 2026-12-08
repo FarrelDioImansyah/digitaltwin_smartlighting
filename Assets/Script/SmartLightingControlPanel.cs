@@ -65,8 +65,21 @@ public class SmartLightingControlPanel : MonoBehaviour
     public Avatar avatarKarakter;
     public Transform titikMulaiJalan;
     public Transform titikAkhirJalan;
+    [Tooltip("Opsional: posisi boneka berbalik. Kosongkan untuk memakai posisi otomatis di dalam trigger PIR.")]
+    public Transform titikBalikJalan;
+    [Tooltip("Opsional: posisi boneka berhenti setelah keluar dari trigger PIR. Kosongkan untuk posisi otomatis.")]
+    public Transform titikBerhentiJalan;
     [Min(0.1f)]
     public float kecepatanJalan = 2.5f;
+    [Tooltip("Jarak masuk ke trigger sebelum boneka berbalik, jika titik balik tidak diisi.")]
+    [Min(0.1f)]
+    public float jarakMasukKePIR = 5f;
+    [Tooltip("Jarak boneka berhenti di luar batas trigger, jika titik berhenti tidak diisi.")]
+    [Min(0.1f)]
+    public float jarakKeluarPIR = 0.8f;
+    [Tooltip("Batas waktu boneka berjalan/menunggu sebelum disembunyikan. Naikkan jika rute lebih panjang.")]
+    [Min(0.1f)]
+    public float durasiKarakterBerjalan = 10f;
 
     [Header("Highlight Warna Tombol (Opsional)")]
     public bool ubahWarnaTombolAktif = true;
@@ -86,6 +99,10 @@ public class SmartLightingControlPanel : MonoBehaviour
     private readonly Dictionary<Button, Color> buttonBaseColors = new Dictionary<Button, Color>();
     private readonly HashSet<PIRMotionTrigger> activePirTriggers = new HashSet<PIRMotionTrigger>();
     private GameObject karakterBerjalan;
+    private GameObject avatarManusiaSebelumnya;
+    private Renderer[] rendererKarakterBerjalan;
+    private bool[] statusRendererKarakter;
+    private bool modeJelajahAktif;
     private Rigidbody rigidbodyKarakterBerjalan;
     private Coroutine simulasiGerakanCoroutine;
     private PlayableGraph graphJalan;
@@ -361,10 +378,7 @@ public class SmartLightingControlPanel : MonoBehaviour
         if (simulasiGerakanCoroutine != null)
         {
             StopCoroutine(simulasiGerakanCoroutine);
-            simulasiGerakanCoroutine = null;
-            StopAnimasiJalan();
-            manager.AturAvatarSimulasiBerjalan(false);
-            SetStatusPirLokal(0);
+            SelesaikanSimulasiGerakan();
             return;
         }
 
@@ -430,6 +444,21 @@ public class SmartLightingControlPanel : MonoBehaviour
             return;
         }
 
+        if (durasiKarakterBerjalan <= 0f ||
+            float.IsNaN(durasiKarakterBerjalan) ||
+            float.IsInfinity(durasiKarakterBerjalan))
+        {
+            Debug.LogError("Durasi karakter berjalan harus lebih besar dari 0.", this);
+            return;
+        }
+
+        if (jarakMasukKePIR <= 0f || float.IsNaN(jarakMasukKePIR) || float.IsInfinity(jarakMasukKePIR) ||
+            jarakKeluarPIR <= 0f || float.IsNaN(jarakKeluarPIR) || float.IsInfinity(jarakKeluarPIR))
+        {
+            Debug.LogError("Jarak rute PIR harus lebih besar dari 0.", this);
+            return;
+        }
+
         if (!posisiSpawnTersimpan)
         {
             posisiSpawnKarakter = titikMulaiJalan.position;
@@ -439,30 +468,112 @@ public class SmartLightingControlPanel : MonoBehaviour
 
         if (karakterBerjalan == null)
         {
+            avatarManusiaSebelumnya = manager.avatarManusiaSelasar;
             karakterBerjalan = Instantiate(prefabKarakterBerjalan, posisiSpawnKarakter, rotasiSpawnKarakter);
-            if (manager.avatarManusiaSelasar != null)
-            {
-                manager.avatarManusiaSelasar.SetActive(false);
-            }
-            manager.avatarManusiaSelasar = karakterBerjalan;
+            SimpanRendererKarakter();
         }
         else
         {
             karakterBerjalan.transform.SetPositionAndRotation(posisiSpawnKarakter, rotasiSpawnKarakter);
+            if (manager.avatarManusiaSelasar != karakterBerjalan)
+            {
+                avatarManusiaSebelumnya = manager.avatarManusiaSelasar;
+            }
         }
 
-        SiapkanColliderKarakter();
+        if (avatarManusiaSebelumnya != null)
+        {
+            avatarManusiaSebelumnya.SetActive(false);
+        }
+        manager.avatarManusiaSelasar = karakterBerjalan;
         manager.AturAvatarSimulasiBerjalan(true);
+        TerapkanVisibilitasKarakter();
+        SiapkanColliderKarakter();
         karakterBerjalan.SetActive(true);
         MulaiAnimasiJalan();
 
         Vector3 tujuan = titikAkhirJalan.position;
         tujuan.y = posisiSpawnKarakter.y;
+        Vector3[] rute = BuatRuteMasukKeluarPIR(posisiSpawnKarakter, tujuan);
         activePirTriggers.Clear();
         localPir = 0;
         manager.SimulasikanSensorLokal(localGelap, localPir);
         RefreshUI();
-        simulasiGerakanCoroutine = StartCoroutine(JalankanKarakterKeTitik(tujuan));
+        simulasiGerakanCoroutine = StartCoroutine(JalankanRuteSimulasi(rute));
+    }
+
+    Vector3[] BuatRuteMasukKeluarPIR(Vector3 posisiAwal, Vector3 tujuanAwal)
+    {
+        Vector3 arah = tujuanAwal - posisiAwal;
+        arah.y = 0f;
+        float panjangRute = arah.magnitude;
+        if (panjangRute <= 0.01f)
+        {
+            return new[] { tujuanAwal };
+        }
+        arah /= panjangRute;
+
+        Vector3 tujuanBalikOtomatis = tujuanAwal;
+        Vector3 tujuanBerhentiOtomatis = posisiAwal;
+        bool rutePIRDitemukan = false;
+        PIRMotionTrigger pemicuTerdekat = null;
+        RaycastHit hitTerdekat = default(RaycastHit);
+        float jarakMasukTerdekat = float.MaxValue;
+        foreach (PIRMotionTrigger pemicu in FindObjectsOfType<PIRMotionTrigger>())
+        {
+            Collider colliderPemicu = pemicu.GetComponent<Collider>();
+            if (colliderPemicu == null || !colliderPemicu.enabled || !colliderPemicu.isTrigger)
+            {
+                continue;
+            }
+
+            Vector3 posisiRay = new Vector3(posisiAwal.x, colliderPemicu.bounds.center.y, posisiAwal.z);
+            Ray ray = new Ray(posisiRay, arah);
+            if (colliderPemicu.Raycast(ray, out RaycastHit hit, panjangRute) &&
+                hit.distance < jarakMasukTerdekat)
+            {
+                pemicuTerdekat = pemicu;
+                hitTerdekat = hit;
+                jarakMasukTerdekat = hit.distance;
+            }
+        }
+
+        if (pemicuTerdekat != null)
+        {
+            Bounds batas = pemicuTerdekat.GetComponent<Collider>().bounds;
+            float setengahPanjangSejajarRute =
+                Mathf.Abs(arah.x) * batas.extents.x +
+                Mathf.Abs(arah.z) * batas.extents.z;
+            float jarakBatasKeluar = Vector3.Dot(batas.center - posisiAwal, arah) +
+                setengahPanjangSejajarRute;
+            float kedalamanYangTersedia = jarakBatasKeluar - hitTerdekat.distance - jarakKeluarPIR;
+            if (kedalamanYangTersedia > 0.25f)
+            {
+                float kedalamanMasuk = Mathf.Min(jarakMasukKePIR, kedalamanYangTersedia);
+                float jarakKeluar = Mathf.Max(0f, hitTerdekat.distance - jarakKeluarPIR);
+                tujuanBalikOtomatis = posisiAwal + arah * (hitTerdekat.distance + kedalamanMasuk);
+                tujuanBerhentiOtomatis = posisiAwal + arah * jarakKeluar;
+                tujuanBalikOtomatis.y = posisiAwal.y;
+                tujuanBerhentiOtomatis.y = posisiAwal.y;
+                rutePIRDitemukan = true;
+            }
+        }
+
+        bool titikRuteManualDiatur = titikBalikJalan != null || titikBerhentiJalan != null;
+        if (!rutePIRDitemukan && !titikRuteManualDiatur)
+        {
+            return new[] { tujuanAwal };
+        }
+
+        Vector3 tujuanBalik = titikBalikJalan != null
+            ? titikBalikJalan.position
+            : tujuanBalikOtomatis;
+        Vector3 tujuanBerhenti = titikBerhentiJalan != null
+            ? titikBerhentiJalan.position
+            : tujuanBerhentiOtomatis;
+        tujuanBalik.y = posisiAwal.y;
+        tujuanBerhenti.y = posisiAwal.y;
+        return new[] { tujuanBalik, tujuanBerhenti };
     }
 
     void SiapkanColliderKarakter()
@@ -526,42 +637,128 @@ public class SmartLightingControlPanel : MonoBehaviour
         graphJalan.Play();
     }
 
-    IEnumerator JalankanKarakterKeTitik(Vector3 tujuan)
+    IEnumerator JalankanRuteSimulasi(Vector3[] rute)
     {
+        float waktuMulai = Time.time;
+        float durasi = durasiKarakterBerjalan;
         yield return new WaitForFixedUpdate();
 
-        while (Vector3.Distance(karakterBerjalan.transform.position, tujuan) > 0.05f)
+        foreach (Vector3 tujuan in rute)
         {
-            if (playableJalan.IsValid() && clipJalan != null && clipJalan.length > 0f)
+            while (Vector3.Distance(karakterBerjalan.transform.position, tujuan) > 0.05f &&
+                Time.time - waktuMulai < durasi)
             {
-                waktuAnimasiJalan = (waktuAnimasiJalan + Time.fixedDeltaTime) % clipJalan.length;
-                playableJalan.SetTime(waktuAnimasiJalan);
+                if (playableJalan.IsValid() && clipJalan != null && clipJalan.length > 0f)
+                {
+                    waktuAnimasiJalan = (waktuAnimasiJalan + Time.fixedDeltaTime) % clipJalan.length;
+                    playableJalan.SetTime(waktuAnimasiJalan);
+                }
+
+                Vector3 arah = tujuan - karakterBerjalan.transform.position;
+                arah.y = 0f;
+                if (arah.sqrMagnitude > 0.0001f)
+                {
+                    Quaternion arahHadap = Quaternion.LookRotation(arah.normalized, Vector3.up);
+                    Quaternion rotasiBaru = Quaternion.RotateTowards(
+                        karakterBerjalan.transform.rotation,
+                        arahHadap,
+                        540f * Time.fixedDeltaTime);
+                    rigidbodyKarakterBerjalan.MoveRotation(rotasiBaru);
+                }
+
+                Vector3 posisiBaru = Vector3.MoveTowards(
+                    karakterBerjalan.transform.position,
+                    tujuan,
+                    kecepatanJalan * Time.fixedDeltaTime);
+                rigidbodyKarakterBerjalan.MovePosition(posisiBaru);
+                yield return new WaitForFixedUpdate();
             }
 
-            Vector3 arah = tujuan - karakterBerjalan.transform.position;
-            arah.y = 0f;
-            if (arah.sqrMagnitude > 0.0001f)
+            if (Time.time - waktuMulai >= durasi)
             {
-                Quaternion arahHadap = Quaternion.LookRotation(arah.normalized, Vector3.up);
-                Quaternion rotasiBaru = Quaternion.RotateTowards(
-                    karakterBerjalan.transform.rotation,
-                    arahHadap,
-                    540f * Time.fixedDeltaTime);
-                rigidbodyKarakterBerjalan.MoveRotation(rotasiBaru);
+                break;
             }
 
-            Vector3 posisiBaru = Vector3.MoveTowards(
-                karakterBerjalan.transform.position,
-                tujuan,
-                kecepatanJalan * Time.fixedDeltaTime);
-            rigidbodyKarakterBerjalan.MovePosition(posisiBaru);
-            yield return new WaitForFixedUpdate();
+            if (Vector3.Distance(karakterBerjalan.transform.position, tujuan) <= 0.05f)
+            {
+                rigidbodyKarakterBerjalan.position = tujuan;
+            }
         }
 
-        rigidbodyKarakterBerjalan.position = tujuan;
         StopAnimasiJalan();
-        manager.AturAvatarSimulasiBerjalan(false);
-        SetStatusPirLokal(0);
+        float sisaDurasi = durasi - (Time.time - waktuMulai);
+        if (sisaDurasi > 0f)
+        {
+            yield return new WaitForSeconds(sisaDurasi);
+        }
+
+        SelesaikanSimulasiGerakan();
+    }
+
+    public void AturModeJelajah(bool aktif)
+    {
+        modeJelajahAktif = aktif;
+        if (karakterBerjalan != null && rendererKarakterBerjalan == null)
+        {
+            SimpanRendererKarakter();
+        }
+        TerapkanVisibilitasKarakter();
+    }
+
+    void SimpanRendererKarakter()
+    {
+        rendererKarakterBerjalan = karakterBerjalan.GetComponentsInChildren<Renderer>(true);
+        statusRendererKarakter = new bool[rendererKarakterBerjalan.Length];
+        for (int i = 0; i < rendererKarakterBerjalan.Length; i++)
+        {
+            statusRendererKarakter[i] = rendererKarakterBerjalan[i].enabled;
+        }
+    }
+
+    void TerapkanVisibilitasKarakter()
+    {
+        if (rendererKarakterBerjalan == null || statusRendererKarakter == null)
+        {
+            return;
+        }
+
+        for (int i = 0; i < rendererKarakterBerjalan.Length; i++)
+        {
+            if (rendererKarakterBerjalan[i] != null)
+            {
+                rendererKarakterBerjalan[i].enabled = !modeJelajahAktif && statusRendererKarakter[i];
+            }
+        }
+    }
+
+    void SelesaikanSimulasiGerakan()
+    {
+        StopAnimasiJalan();
+
+        if (karakterBerjalan != null)
+        {
+            PIRMotionTrigger[] pemicuPir = FindObjectsOfType<PIRMotionTrigger>();
+            foreach (PIRMotionTrigger pemicu in pemicuPir)
+            {
+                pemicu.LepaskanPemain(karakterBerjalan.transform);
+            }
+        }
+
+        if (manager != null)
+        {
+            manager.AturAvatarSimulasiBerjalan(false);
+            if (manager.avatarManusiaSelasar == karakterBerjalan)
+            {
+                manager.avatarManusiaSelasar = avatarManusiaSebelumnya;
+            }
+        }
+
+        if (karakterBerjalan != null)
+        {
+            karakterBerjalan.SetActive(false);
+        }
+        avatarManusiaSebelumnya = null;
+        SetStatusPirLokal(activePirTriggers.Count > 0 ? 1 : 0);
         simulasiGerakanCoroutine = null;
     }
 

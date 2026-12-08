@@ -342,6 +342,24 @@ public class CameraCurveSwitcher : MonoBehaviour
         activeMoveCoroutine = StartCoroutine(TransitionToOrbit());
     }
 
+    public void HentikanUntukModeJelajah()
+    {
+        currentTargetSorot = null;
+        isOrbiting = false;
+        HentikanCoroutine(ref autoSwitchCoroutine);
+        HentikanCoroutine(ref waypointCoroutine);
+        HentikanCoroutine(ref activeMoveCoroutine);
+    }
+
+    void HentikanCoroutine(ref Coroutine coroutine)
+    {
+        if (coroutine != null)
+        {
+            StopCoroutine(coroutine);
+            coroutine = null;
+        }
+    }
+
     IEnumerator TransitionToOrbit()
     {
         Vector3 startPos = transform.position;
