@@ -40,6 +40,7 @@ Shader "Custom/Floor9LobbyGlossyUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -213,6 +214,7 @@ Shader "Custom/Floor9LobbyGlossyUnlit"
                 float spec = pow(saturate(dot(N, H)), 80.0);
                 finalCol += spec * _SpecularIntensity * isTile;
 
+                finalCol = ApplySmartLightingAtmosphere(finalCol, i.worldPos, N);
                 return fixed4(finalCol, 1.0);
             }
             ENDCG

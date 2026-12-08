@@ -29,16 +29,20 @@ Shader "Custom/ModularTaupeFloorDoff_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
+                float3 normal : NORMAL;
             };
 
             struct v2f
             {
                 float2 uv : TEXCOORD0;
+                float3 worldPos : TEXCOORD1;
+                float3 worldNormal : TEXCOORD2;
                 float4 vertex : SV_POSITION;
             };
 
@@ -90,6 +94,8 @@ Shader "Custom/ModularTaupeFloorDoff_Unlit"
                 v2f o;
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = v.uv;
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
+                o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 return o;
             }
 
@@ -192,6 +198,7 @@ Shader "Custom/ModularTaupeFloorDoff_Unlit"
                 float groutMask = 1.0 - smoothstep(_GroutWidth, _GroutWidth + 0.0025, edgeDist);
                 fixed3 finalCol = lerp(baseColor, _GroutColor.rgb, groutMask);
 
+                finalCol = ApplySmartLightingAtmosphere(finalCol, i.worldPos, i.worldNormal);
                 return fixed4(saturate(finalCol), 1.0);
             }
             ENDCG

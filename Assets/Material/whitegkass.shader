@@ -30,6 +30,7 @@ Shader "Custom/WhiteGlass_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -99,6 +100,7 @@ Shader "Custom/WhiteGlass_Unlit"
                 // 5. Gabungkan warna kaca putih, pantulan, dan kilap
                 fixed3 baseGlass = lerp(_TintColor.rgb, _EdgeColor.rgb, fresnel);
                 fixed3 finalColor = baseGlass + (skyReflection * (0.25 + 0.75 * fresnel)) + glare + frostNoise;
+                finalColor = ApplySmartLightingAtmosphere(finalColor, i.worldPos, N);
 
                 // Alpha (transparansi)
                 float finalAlpha = saturate(lerp(_BaseOpacity, _EdgeOpacity, fresnel) + glare * 0.5 + length(skyReflection) * 0.12);

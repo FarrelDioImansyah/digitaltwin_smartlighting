@@ -32,6 +32,7 @@ Shader "Custom/MarbleStripeFloorUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -172,6 +173,7 @@ Shader "Custom/MarbleStripeFloorUnlit"
                 float fakeRefl = saturate(0.2 + 0.8 * (1.0 - dot(viewDir, normalize(i.worldNormal))));
                 finalCol += _GlossStrength * 0.35 * fakeRefl * isGrout * lerp(_CreamBase.rgb, _DarkVein.rgb, isDarkTile);
 
+                finalCol = ApplySmartLightingAtmosphere(finalCol, i.worldPos, i.worldNormal);
                 return fixed4(finalCol, 1.0);
             }
             ENDCG

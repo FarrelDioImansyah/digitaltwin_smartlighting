@@ -18,6 +18,7 @@ Shader "Custom/MatteBlueWallUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -82,6 +83,7 @@ Shader "Custom/MatteBlueWallUnlit"
                 float matteShade = dot(normalize(i.worldNormal), normalize(float3(0.35, 0.85, 0.45))) * 0.14 + 0.90;
 
                 float3 finalColor = (_BaseColor.rgb * matteShade) + fineGrain + broadPatch;
+                finalColor = ApplySmartLightingAtmosphere(finalColor, i.worldPos, i.worldNormal);
                 return fixed4(finalColor, 1.0);
             }
             ENDCG

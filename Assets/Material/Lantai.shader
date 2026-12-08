@@ -27,16 +27,20 @@ Shader "Custom/MarbleCreamTiles_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
+                float3 normal : NORMAL;
             };
 
             struct v2f
             {
                 float2 uv : TEXCOORD0;
+                float3 worldPos : TEXCOORD1;
+                float3 worldNormal : TEXCOORD2;
                 float4 vertex : SV_POSITION;
             };
 
@@ -90,6 +94,8 @@ Shader "Custom/MarbleCreamTiles_Unlit"
                 v2f o;
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = v.uv;
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
+                o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 return o;
             }
 
@@ -139,6 +145,7 @@ Shader "Custom/MarbleCreamTiles_Unlit"
                 // Gabungkan warna keramik dengan garis nat
                 col = lerp(col, _GroutColor.rgb, groutMask);
 
+                col = ApplySmartLightingAtmosphere(col, i.worldPos, i.worldNormal);
                 return fixed4(saturate(col), 1.0);
             }
             ENDCG

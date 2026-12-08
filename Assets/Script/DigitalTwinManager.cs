@@ -30,11 +30,23 @@ public class DigitalTwinManager : MonoBehaviour
     public string topicStatus = "saw/lantai9/smartlighting/status";
     public string topicCmd = "saw/lantai9/smartlighting/cmd";
 
-    [Header("Pengaturan Auto-Off (Detik)")]
-    public float durasiTimeoutGerakan = 10f; // Mati setelah 10 detik tanpa gerakan
+    [Header("Pengaturan Sensor & Auto-Off (Sesuai ESP32-S3)")]
+    [Tooltip("Sesuai MOTION_HOLD_MS = 5000 pada kode Arduino ESP32-S3")]
+    public float durasiTimeoutGerakan = 5f;
+    [Tooltip("Sesuai LUX_GELAP_MASUK = 60 & LUX_TERANG_MASUK = 350 pada BH1750 ESP32-S3")]
+    public int luxGelapMasuk = 60;
+    public int luxTerangMasuk = 350;
     private float timerTanpaGerakan = 0f;
+    private bool localPrevIsGelap = false;
     private bool statusGedung1Aktif = false;
+    private bool statusGedung2Aktif = false;
     private SmartLightingData lastData;
+
+    [Header("Mode Simulasi Lokal / Fallback")]
+    [Tooltip("Izinkan tombol panel mengontrol lampu di scene secara lokal saat MQTT belum terhubung")]
+    public bool izinkanKontrolLokalSaatOffline = true;
+    [Tooltip("Langsung tampilkan perubahan di scene sebelum balasan status dari ESP32 masuk")]
+    public bool previewLokalJikaBelumAdaDataESP32 = true;
 
     [Header("Objek Lampu Gedung 1 (Koridor SAW Lt. 9)")]
     public Light[] lampuGedung1;
@@ -47,6 +59,11 @@ public class DigitalTwinManager : MonoBehaviour
     [Header("Visualisasi Manusia & Pencahayaan Ruangan")]
     public GameObject avatarManusiaSelasar;
     public Light cahayaLingkungan;
+    public DayNightAtmosphereController atmosphereController;
+    [Tooltip("Jika aktif, suasana langit Siang/Sore/Malam ikut berubah otomatis mengikuti sensor BH1750 ESP32 (MQTT)")]
+    public bool sinkronSuasanaDariSensorMqtt = true;
+    [Tooltip("Jika suasana di Unity sedang Siang, seluruh lampu gedung di Unity otomatis tidak menyala (OFF)")]
+    public bool kunciLampuMatiSaatSiang = true;
 
     [Header("Material Emission")]
     public Color warnaEmissionNyala = new Color(1f, 0.92f, 0.5f) * 2.5f;
@@ -58,21 +75,72 @@ public class DigitalTwinManager : MonoBehaviour
     private WebSocket websocket;
     private float pingTimer = 0f;
 
+    public bool IsMqttConnected => websocket != null && websocket.State == WebSocketState.Open;
+    public bool SudahTerimaDataMqtt { get; private set; } = false;
+    public string StatusKoneksi { get; private set; } = "Menghubungkan...";
+    public SmartLightingData CurrentData => lastData;
+    public bool IsGedung1Aktif => statusGedung1Aktif;
+    public bool IsGedung2Aktif => statusGedung2Aktif;
+    public bool ApakahTerkunciMatiKarenaSiang =>
+        kunciLampuMatiSaatSiang &&
+        atmosphereController != null &&
+        atmosphereController.isActiveAndEnabled &&
+        atmosphereController.AdalahSiangKunciMati;
+    public float SisaWaktuTimeout =>
+        (statusGedung1Aktif && lastData != null && lastData.pir == 0 && lastData.gedung1 != null && lastData.gedung1.mode == "AUTO")
+            ? Mathf.Max(0f, durasiTimeoutGerakan - timerTanpaGerakan)
+            : 0f;
+
     async void Start()
     {
+        if (atmosphereController == null)
+        {
+            atmosphereController = FindObjectOfType<DayNightAtmosphereController>();
+            if (atmosphereController == null)
+            {
+                atmosphereController = gameObject.AddComponent<DayNightAtmosphereController>();
+                atmosphereController.manager = this;
+            }
+        }
+
+        // Pastikan data awal langsung siap sejak frame pertama (misal mulai di Siang -> seluruh lampu langsung OFF)
+        EnsureLocalDataInitialized();
+        if (atmosphereController != null)
+        {
+            lastData.isGelap = atmosphereController.AdalahMalam;
+            lastData.lux = atmosphereController.EstimasiLuxLuar;
+        }
+        UpdateLogikaTimeoutUnity();
+
+        StatusKoneksi = "Menghubungkan...";
         websocket = new WebSocket(brokerUrl, new List<string> { "mqtt" });
 
         websocket.OnOpen += () => {
             Debug.Log("[Unity MQTT] Terhubung ke HiveMQ Broker!");
+            StatusKoneksi = "Terhubung (MQTT)";
             SendMqttConnect();
             SendMqttSubscribe(topicStatus);
         };
 
-        websocket.OnError += (e) => Debug.LogError("[Unity MQTT] Error: " + e);
-        websocket.OnClose += (e) => Debug.Log("[Unity MQTT] Koneksi ditutup.");
+        websocket.OnError += (e) => {
+            Debug.LogError("[Unity MQTT] Error: " + e);
+            StatusKoneksi = "Error Koneksi";
+        };
+        websocket.OnClose += (e) => {
+            Debug.Log("[Unity MQTT] Koneksi ditutup.");
+            StatusKoneksi = "Terputus";
+        };
         websocket.OnMessage += (bytes) => ParseMqttPacket(bytes);
 
-        await websocket.Connect();
+        try
+        {
+            await websocket.Connect();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Unity MQTT] Gagal connect ke broker: " + ex.Message);
+            StatusKoneksi = "Mode Lokal (Offline)";
+        }
     }
 
     void Update()
@@ -101,53 +169,118 @@ public class DigitalTwinManager : MonoBehaviour
     private void UpdateLogikaTimeoutUnity()
     {
         if (lastData == null) return;
+        EnsureDataStructures(lastData);
 
-        // Jalankan logika otomatis hanya jika mode Gedung 1 adalah AUTO
-        if (lastData.gedung1.mode == "AUTO")
+        if (SudahTerimaDataMqtt)
         {
-            if (!lastData.isGelap)
+            // ===== MODE ONLINE (MENGIKUTI STATUS REAL-TIME ESP32-S3) =====
+            statusGedung1Aktif = lastData.gedung1.relay;
+            statusGedung2Aktif = lastData.gedung2.relay;
+
+            // Hitung mundur visual di UI selama latch MOTION_HOLD_MS (5 detik) di ESP32 masih menahan lampu menyala
+            if (lastData.gedung1.mode == "AUTO" && statusGedung1Aktif)
             {
-                // Jika ruangan terang, langsung matikan & reset timer
-                timerTanpaGerakan = 0f;
-                statusGedung1Aktif = false;
+                if (lastData.pir == 1)
+                {
+                    timerTanpaGerakan = 0f;
+                }
+                else
+                {
+                    timerTanpaGerakan = Mathf.Min(durasiTimeoutGerakan, timerTanpaGerakan + Time.deltaTime);
+                }
             }
             else
             {
-                // Ruangan sedang GELAP
-                if (lastData.pir == 1)
-                {
-                    // Ada gerakan -> nyalakan lampu & reset hitung mundur
-                    timerTanpaGerakan = 0f;
-                    statusGedung1Aktif = true;
-                }
-                else if (statusGedung1Aktif)
-                {
-                    // Tidak ada gerakan (pir == 0), tapi lampu masih menyala -> hitung mundur
-                    timerTanpaGerakan += Time.deltaTime;
-
-                    if (timerTanpaGerakan >= durasiTimeoutGerakan)
-                    {
-                        statusGedung1Aktif = false;
-                        timerTanpaGerakan = 0f;
-                        Debug.Log("[Unity Timer] 10 detik tanpa gerakan -> Mematikan Lampu Gedung 1");
-                    }
-                }
+                timerTanpaGerakan = 0f;
             }
         }
         else
         {
-            // Jika mode MAN-ON atau MAN-OFF, ikuti status manual dari alat
-            timerTanpaGerakan = 0f;
-            statusGedung1Aktif = lastData.gedung1.relay;
+            // ===== MODE SIMULASI LOKAL (PERSIS LOGIKA ARDUINO ESP32-S3) =====
+            // Jika transisi dari GELAP -> TERANG, otomatis reset kedua gedung ke AUTO & lampu OFF (sesuai baris 211-214 Arduino)
+            if (localPrevIsGelap && !lastData.isGelap)
+            {
+                lastData.gedung1.mode = "AUTO";
+                lastData.gedung2.mode = "AUTO";
+                lastData.gedung1.relay = false;
+                lastData.gedung2.relay = false;
+                timerTanpaGerakan = 0f;
+            }
+            localPrevIsGelap = lastData.isGelap;
+
+            // Gedung 1 (SAW): AUTO = WAJIB Gelap DAN Ada Gerakan (dengan hold 5 detik setelah gerakan berhenti)
+            if (lastData.gedung1.mode == "AUTO")
+            {
+                if (!lastData.isGelap)
+                {
+                    timerTanpaGerakan = 0f;
+                    statusGedung1Aktif = false;
+                }
+                else
+                {
+                    if (lastData.pir == 1)
+                    {
+                        timerTanpaGerakan = 0f;
+                        statusGedung1Aktif = true;
+                    }
+                    else if (statusGedung1Aktif)
+                    {
+                        timerTanpaGerakan += Time.deltaTime;
+                        if (timerTanpaGerakan >= durasiTimeoutGerakan)
+                        {
+                            statusGedung1Aktif = false;
+                            timerTanpaGerakan = 0f;
+                        }
+                    }
+                }
+                lastData.gedung1.relay = statusGedung1Aktif;
+                lastData.latch = (lastData.pir == 1) || statusGedung1Aktif;
+            }
+            else
+            {
+                timerTanpaGerakan = 0f;
+                statusGedung1Aktif = (lastData.gedung1.mode == "MAN-ON");
+                lastData.gedung1.relay = statusGedung1Aktif;
+            }
+
+            // Gedung 2 (Pasca): AUTO = Cukup Gelap saja (isGelap), tanpa PIR (sesuai baris 239 Arduino)
+            if (lastData.gedung2.mode == "AUTO")
+            {
+                statusGedung2Aktif = lastData.isGelap;
+            }
+            else
+            {
+                statusGedung2Aktif = (lastData.gedung2.mode == "MAN-ON");
+            }
+            lastData.gedung2.relay = statusGedung2Aktif;
         }
 
-        // Terapkan visual ke Gedung 1 & Avatar Manusia
+        // ===== ATURAN SIANG DI UNITY: LAMPU OTOMATIS TIDAK MENYALA SAAT SIANG =====
+        bool siangDiUnity = ApakahTerkunciMatiKarenaSiang;
+        if (siangDiUnity)
+        {
+            statusGedung1Aktif = false;
+            statusGedung2Aktif = false;
+            timerTanpaGerakan = 0f;
+            if (!SudahTerimaDataMqtt)
+            {
+                lastData.gedung1.relay = false;
+                lastData.gedung2.relay = false;
+                lastData.gedung1.mode = "AUTO";
+                lastData.gedung2.mode = "AUTO";
+            }
+        }
+
+        // Terapkan visual ke Gedung 1, Gedung 2 & Avatar Manusia
         SetLampuGedung(lampuGedung1, meshLampuGedung1, statusGedung1Aktif);
+        SetLampuGedung(lampuGedung2, meshLampuGedung2, statusGedung2Aktif);
 
         if (avatarManusiaSelasar != null)
         {
-            // Avatar muncul selama ada gerakan atau selama hitung mundur belum habis
-            avatarManusiaSelasar.SetActive(statusGedung1Aktif && lastData.gedung1.mode == "AUTO");
+            bool adaOrangDiKoridor = !siangDiUnity && (SudahTerimaDataMqtt
+                ? (lastData.pir == 1 || lastData.latch)
+                : (lastData.pir == 1 || (statusGedung1Aktif && lastData.gedung1.mode == "AUTO")));
+            avatarManusiaSelasar.SetActive(adaOrangDiKoridor);
         }
 
         UpdateTeksUI();
@@ -159,23 +292,72 @@ public class DigitalTwinManager : MonoBehaviour
         {
             SmartLightingData data = JsonUtility.FromJson<SmartLightingData>(jsonPayload);
             if (data == null) return;
+            EnsureDataStructures(data);
 
+            SudahTerimaDataMqtt = true;
             lastData = data;
 
-            // Gedung 2 langsung mengikuti data dari ESP32
-            SetLampuGedung(lampuGedung2, meshLampuGedung2, data.gedung2.relay);
-
-            // Cahaya lingkungan mengikuti Lux
-            if (cahayaLingkungan != null)
+            // Suasana Siang/Sore/Malam mengikuti sensor BH1750 (Lux & isGelap) jika diaktifkan
+            if (atmosphereController != null && atmosphereController.isActiveAndEnabled)
+            {
+                if (sinkronSuasanaDariSensorMqtt)
+                {
+                    atmosphereController.SyncDariSensorBH1750(data.lux, data.isGelap);
+                }
+            }
+            else if (cahayaLingkungan != null)
             {
                 float targetIntensity = Mathf.Clamp(data.lux / 500f, 0.15f, 1.2f);
                 cahayaLingkungan.intensity = targetIntensity;
             }
+
+            bool siangDiUnity = ApakahTerkunciMatiKarenaSiang;
+            statusGedung1Aktif = !siangDiUnity && data.gedung1.relay;
+            statusGedung2Aktif = !siangDiUnity && data.gedung2.relay;
+            SetLampuGedung(lampuGedung1, meshLampuGedung1, statusGedung1Aktif);
+            SetLampuGedung(lampuGedung2, meshLampuGedung2, statusGedung2Aktif);
         }
         catch (Exception ex)
         {
             Debug.LogWarning("[Unity MQTT] Gagal parsing JSON: " + ex.Message);
         }
+    }
+
+    private void EnsureDataStructures(SmartLightingData data)
+    {
+        if (data.gedung1 == null)
+        {
+            data.gedung1 = new GedungStatus { relay = false, mode = "AUTO" };
+        }
+        if (string.IsNullOrEmpty(data.gedung1.mode))
+        {
+            data.gedung1.mode = "AUTO";
+        }
+        if (data.gedung2 == null)
+        {
+            data.gedung2 = new GedungStatus { relay = false, mode = "AUTO" };
+        }
+        if (string.IsNullOrEmpty(data.gedung2.mode))
+        {
+            data.gedung2.mode = "AUTO";
+        }
+    }
+
+    private void EnsureLocalDataInitialized()
+    {
+        if (lastData == null)
+        {
+            lastData = new SmartLightingData
+            {
+                lux = 50,
+                isGelap = true,
+                pir = 0,
+                latch = false,
+                gedung1 = new GedungStatus { relay = false, mode = "AUTO" },
+                gedung2 = new GedungStatus { relay = false, mode = "AUTO" }
+            };
+        }
+        EnsureDataStructures(lastData);
     }
 
     private void UpdateTeksUI()
@@ -189,23 +371,131 @@ public class DigitalTwinManager : MonoBehaviour
         textStatusUI.text = $"Lux: {lastData.lux} lx ({(lastData.isGelap ? "GELAP" : "TERANG")})\n" +
                             $"PIR: {(lastData.pir == 1 ? "ADA GERAKAN" : "DIAM / KOSONG")}\n" +
                             $"Gedung 1: {(statusGedung1Aktif ? "ON" : "OFF")} [{lastData.gedung1.mode}]{infoTimer}\n" +
-                            $"Gedung 2: {(lastData.gedung2.relay ? "ON" : "OFF")} [{lastData.gedung2.mode}]";
+                            $"Gedung 2: {(statusGedung2Aktif ? "ON" : "OFF")} [{lastData.gedung2.mode}]";
     }
 
     private void SetLampuGedung(Light[] lights, Renderer[] renderers, bool isOn)
     {
-        foreach (Light l in lights)
+        if (lights != null)
         {
-            if (l != null) l.enabled = isOn;
-        }
-        foreach (Renderer r in renderers)
-        {
-            if (r != null)
+            foreach (Light l in lights)
             {
-                r.material.EnableKeyword("_EMISSION");
-                r.material.SetColor("_EmissionColor", isOn ? warnaEmissionNyala : warnaEmissionMati);
+                if (l != null) l.enabled = isOn;
             }
         }
+        if (renderers != null)
+        {
+            foreach (Renderer r in renderers)
+            {
+                if (r != null)
+                {
+                    r.SetPropertyBlock(null);
+                    r.material.EnableKeyword("_EMISSION");
+                    r.material.SetColor("_EmissionColor", isOn ? warnaEmissionNyala : warnaEmissionMati);
+                }
+            }
+        }
+    }
+
+    public void KendalikanGedung(int nomorGedung, string modeTarget, string mqttCmd)
+    {
+        if (IsMqttConnected && !string.IsNullOrEmpty(mqttCmd))
+        {
+            KirimPerintahKeESP32(mqttCmd);
+        }
+
+        bool bolehSimulasiLokal = (!IsMqttConnected && izinkanKontrolLokalSaatOffline) ||
+                                  (previewLokalJikaBelumAdaDataESP32 && !SudahTerimaDataMqtt);
+        if (!bolehSimulasiLokal) return;
+
+        EnsureLocalDataInitialized();
+        GedungStatus targetStatus = (nomorGedung == 1) ? lastData.gedung1 : lastData.gedung2;
+        targetStatus.mode = modeTarget;
+
+        if (modeTarget == "MAN-ON")
+        {
+            targetStatus.relay = true;
+            if (nomorGedung == 1)
+            {
+                timerTanpaGerakan = 0f;
+                statusGedung1Aktif = true;
+            }
+            else
+            {
+                statusGedung2Aktif = true;
+            }
+        }
+        else if (modeTarget == "MAN-OFF")
+        {
+            targetStatus.relay = false;
+            if (nomorGedung == 1)
+            {
+                timerTanpaGerakan = 0f;
+                statusGedung1Aktif = false;
+            }
+            else
+            {
+                statusGedung2Aktif = false;
+            }
+        }
+        else // AUTO
+        {
+            if (nomorGedung == 1)
+            {
+                timerTanpaGerakan = 0f;
+                statusGedung1Aktif = lastData.isGelap && lastData.pir == 1;
+                targetStatus.relay = statusGedung1Aktif;
+            }
+            else
+            {
+                statusGedung2Aktif = lastData.isGelap;
+                targetStatus.relay = statusGedung2Aktif;
+            }
+        }
+
+        UpdateLogikaTimeoutUnity();
+    }
+
+    public void SimulasikanSensorLokal(bool gelap, int pir)
+    {
+        EnsureLocalDataInitialized();
+        lastData.isGelap = gelap;
+        lastData.lux = gelap ? 20 : 620;
+        lastData.pir = pir;
+
+        if (atmosphereController != null && atmosphereController.isActiveAndEnabled)
+        {
+            atmosphereController.SyncDariKondisiGelapLokal(gelap);
+        }
+        else if (cahayaLingkungan != null)
+        {
+            cahayaLingkungan.intensity = Mathf.Clamp(lastData.lux / 500f, 0.15f, 1.2f);
+        }
+
+        UpdateLogikaTimeoutUnity();
+    }
+
+    public void SinkronkanSuasanaLokal(int luxBaru, bool gelap)
+    {
+        if (SudahTerimaDataMqtt) return;
+        EnsureLocalDataInitialized();
+        lastData.lux = luxBaru;
+
+        // Terapkan histeresis BH1750 (60 lx / 350 lx) seperti kode Arduino
+        if (luxBaru < luxGelapMasuk)
+        {
+            lastData.isGelap = true;
+        }
+        else if (luxBaru > luxTerangMasuk)
+        {
+            lastData.isGelap = false;
+        }
+        else
+        {
+            lastData.isGelap = gelap;
+        }
+
+        UpdateLogikaTimeoutUnity();
     }
 
     public void KirimPerintahKeESP32(string cmd)

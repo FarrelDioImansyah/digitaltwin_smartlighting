@@ -36,6 +36,11 @@ Shader "Custom/LowPolyCloudUnlit"
             float4 _BottomColor;
             float _FacetStrength;
 
+            float4 _SL_AtmoParams;
+            float4 _SL_CloudTopColor;
+            float4 _SL_CloudBottomColor;
+            float4 _SL_SunDir;
+
             v2f vert (appdata v)
             {
                 v2f o;
@@ -52,13 +57,19 @@ Shader "Custom/LowPolyCloudUnlit"
                 float3 dpdy = ddy(i.worldPos);
                 float3 flatNormal = normalize(cross(dpdy, dpdx));
 
+                float atmoActive = saturate(_SL_AtmoParams.x);
+                float3 topCol = lerp(_TopColor.rgb, _SL_CloudTopColor.rgb, atmoActive);
+                float3 bottomCol = lerp(_BottomColor.rgb, _SL_CloudBottomColor.rgb, atmoActive);
+
                 // Gradasi warna berdasarkan arah atas-bawah permukaan awan
                 float upFactor = saturate(flatNormal.y * 0.5 + 0.5);
-                float3 baseCol = lerp(_BottomColor.rgb, _TopColor.rgb, upFactor);
+                float3 baseCol = lerp(bottomCol, topCol, upFactor);
 
-                // Cahaya arah matahari simulasi agar tiap sisi segitiga berbeda terang-gelapnya
-                float3 sunDir = normalize(float3(0.45, 0.80, 0.35));
-                float facetLight = dot(flatNormal, sunDir) * _FacetStrength;
+                // Cahaya arah matahari/bulan agar tiap sisi segitiga berbeda terang-gelapnya
+                float3 defaultSun = normalize(float3(0.45, 0.80, 0.35));
+                float3 activeSun = (atmoActive > 0.5 && length(_SL_SunDir.xyz) > 0.001) ? normalize(_SL_SunDir.xyz) : defaultSun;
+                float facetScale = lerp(1.0, 0.45, saturate(_SL_AtmoParams.z) * atmoActive);
+                float facetLight = dot(flatNormal, activeSun) * (_FacetStrength * facetScale);
 
                 return fixed4(saturate(baseCol + facetLight), 1.0);
             }

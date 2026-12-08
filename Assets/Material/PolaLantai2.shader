@@ -25,17 +25,20 @@ Shader "Custom/CorridorTileFloorUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
                 float4 vertex : POSITION;
                 float2 uv : TEXCOORD0;
+                float3 normal : NORMAL;
             };
 
             struct v2f
             {
                 float2 uv : TEXCOORD0;
                 float3 worldPos : TEXCOORD1;
+                float3 worldNormal : TEXCOORD2;
                 float4 vertex : SV_POSITION;
             };
 
@@ -61,6 +64,7 @@ Shader "Custom/CorridorTileFloorUnlit"
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = v.uv;
                 o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
+                o.worldNormal = UnityObjectToWorldNormal(v.normal);
                 return o;
             }
 
@@ -119,6 +123,7 @@ Shader "Custom/CorridorTileFloorUnlit"
                 float spec = pow(saturate(dot(float3(0, 1, 0), halfVec)), 48.0);
                 finalCol += spec * _GlossStrength * isTile;
 
+                finalCol = ApplySmartLightingAtmosphere(finalCol, i.worldPos, i.worldNormal);
                 return fixed4(finalCol, 1.0);
             }
             ENDCG

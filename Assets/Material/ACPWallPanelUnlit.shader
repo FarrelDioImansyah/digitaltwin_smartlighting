@@ -28,6 +28,7 @@ Shader "Custom/ACPWallPanelUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -120,6 +121,7 @@ Shader "Custom/ACPWallPanelUnlit"
                 float satinSpec = pow(saturate(dot(N, H)), 18.0);
                 surfaceCol += satinSpec * _SatinGloss * isPanel;
 
+                surfaceCol = ApplySmartLightingAtmosphere(surfaceCol, i.worldPos, N);
                 return fixed4(surfaceCol, 1.0);
             }
             ENDCG

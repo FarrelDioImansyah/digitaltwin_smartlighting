@@ -29,6 +29,7 @@ Shader "Custom/BlueGlass_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -87,6 +88,7 @@ Shader "Custom/BlueGlass_Unlit"
                 // 4. Gabungkan warna kaca biru, pantulan, dan kilap
                 fixed3 baseGlass = lerp(_TintColor.rgb, _EdgeColor.rgb, fresnel);
                 fixed3 finalColor = baseGlass + (skyReflection * (0.25 + 0.75 * fresnel)) + glare;
+                finalColor = ApplySmartLightingAtmosphere(finalColor, i.worldPos, N);
 
                 // Alpha (transparansi) meningkat di bagian tepi/pantulan agar terasa seperti kaca asli
                 float finalAlpha = saturate(lerp(_BaseOpacity, _EdgeOpacity, fresnel) + glare * 0.6 + length(skyReflection) * 0.15);

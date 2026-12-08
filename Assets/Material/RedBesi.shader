@@ -18,6 +18,7 @@ Shader "Custom/RedMetalUnlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -30,6 +31,7 @@ Shader "Custom/RedMetalUnlit"
             {
                 float2 uv : TEXCOORD0;
                 float3 worldNormal : TEXCOORD1;
+                float3 worldPos : TEXCOORD2;
                 float4 vertex : SV_POSITION;
             };
 
@@ -48,6 +50,7 @@ Shader "Custom/RedMetalUnlit"
                 o.vertex = UnityObjectToClipPos(v.vertex);
                 o.uv = v.uv;
                 o.worldNormal = UnityObjectToWorldNormal(v.normal);
+                o.worldPos = mul(unity_ObjectToWorld, v.vertex).xyz;
                 return o;
             }
 
@@ -60,6 +63,7 @@ Shader "Custom/RedMetalUnlit"
                 float fakeShade = dot(normalize(i.worldNormal), normalize(float3(0.4, 0.8, 0.5))) * 0.12 + 0.92;
 
                 float3 finalColor = (_BaseColor.rgb * fakeShade) + grain;
+                finalColor = ApplySmartLightingAtmosphere(finalColor, i.worldPos, i.worldNormal);
                 return fixed4(finalColor, 1.0);
             }
             ENDCG

@@ -26,6 +26,7 @@ Shader "Custom/MarbleBlackGlossy_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -145,6 +146,7 @@ Shader "Custom/MarbleBlackGlossy_Unlit"
                 fixed3 reflection = skyColor * _Glossiness * (0.12 + 0.88 * fresnel);
                 col += reflection;
 
+                col = ApplySmartLightingAtmosphere(col, i.worldPos, N);
                 return fixed4(saturate(col), 1.0);
             }
             ENDCG

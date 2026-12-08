@@ -30,6 +30,7 @@ Shader "Custom/GreyWallTiles_Unlit"
             #pragma vertex vert
             #pragma fragment frag
             #include "UnityCG.cginc"
+            #include "SmartLightingAtmosphere.cginc"
 
             struct appdata
             {
@@ -145,6 +146,7 @@ Shader "Custom/GreyWallTiles_Unlit"
                 float grain = (hash21(i.uv * 1300.0) - 0.5) * _FineGrain;
                 finalCol += grain;
 
+                finalCol = ApplySmartLightingAtmosphere(finalCol, i.worldPos, i.worldNormal);
                 return fixed4(saturate(finalCol), 1.0);
             }
             ENDCG

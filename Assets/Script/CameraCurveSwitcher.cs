@@ -36,16 +36,62 @@ public class CameraCurveSwitcher : MonoBehaviour
     public float intervalPindah = 5f;
     public bool loop = true;
 
-    private int currentIndex = 0;
+    [Header("Pengaturan Kamera 360° Awal")]
+    [Tooltip("Aktifkan untuk memulai kamera dengan orbit 360° pelan mengelilingi gedung")]
+    public bool mulaiDenganOrbit360 = true;
+    [Tooltip("Nama opsi orbit 360° yang muncul pertama di Dropdown")]
+    public string namaModeOrbit = "Overview 360°";
+    [Tooltip("Titik pusat orbit (opsional, otomatis cari tengah gedung jika kosong)")]
+    public Transform orbitCenter;
+    [Tooltip("Offset tambahan untuk titik pusat orbit")]
+    public Vector3 orbitCenterOffset = Vector3.zero;
+    [Tooltip("Jarak radius kamera dari titik pusat orbit")]
+    public float orbitRadius = 30f;
+    [Tooltip("Ketinggian kamera saat melakukan orbit 360°")]
+    public float orbitHeight = 16f;
+    [Tooltip("Aktifkan untuk mengatur rotasi X (kemiringan atas-bawah) secara manual; matikan agar otomatis menatap titik pusat")]
+    public bool aturRotasiXManual = true;
+    [Tooltip("Sudut rotasi X kamera saat orbit (positif = nunduk, negatif = dongak)")]
+    [Range(-89f, 89f)]
+    public float rotasiXOrbit = 25f;
+    [Tooltip("Kecepatan putar kamera dalam derajat per detik (pelan: ~5-10)")]
+    public float kecepatanOrbit = 8f;
+    [Tooltip("Sudut awal kamera saat mulai orbit (derajat)")]
+    public float sudutAwalOrbit = 0f;
+    [Tooltip("Durasi transisi halus saat kembali ke mode orbit 360° (detik)")]
+    public float durasiKembaliOrbit = 2f;
+
+    private int currentIndex = -1;
+    private bool isOrbiting = false;
+    private float currentOrbitAngle = 0f;
+    private Vector3 resolvedOrbitCenter = Vector3.zero;
     private Coroutine activeMoveCoroutine;
     private Coroutine autoSwitchCoroutine;
 
     void Start()
     {
+        resolvedOrbitCenter = CalculateDefaultOrbitCenter();
+        currentOrbitAngle = Mathf.Repeat(sudutAwalOrbit, 360f);
+
         SetupDropdown();
 
-        if (daftarAngle.Count > 0 && daftarAngle[0].targetPoint != null)
+        if (mulaiDenganOrbit360)
         {
+            currentIndex = -1;
+            isOrbiting = true;
+
+            CalculateOrbitPose(currentOrbitAngle, out Vector3 orbitPos, out Quaternion orbitRot);
+            transform.position = orbitPos;
+            transform.rotation = orbitRot;
+
+            if (autoSwitch && daftarAngle.Count > 0)
+            {
+                autoSwitchCoroutine = StartCoroutine(AutoSwitchRoutine());
+            }
+        }
+        else if (daftarAngle.Count > 0 && daftarAngle[0].targetPoint != null)
+        {
+            currentIndex = 0;
             // Set posisi & rotasi awal kamera sesuai angle pertama
             transform.position = daftarAngle[0].targetPoint.position;
             transform.rotation = daftarAngle[0].targetPoint.rotation;
@@ -57,13 +103,111 @@ public class CameraCurveSwitcher : MonoBehaviour
         }
     }
 
+    void Update()
+    {
+        if (isOrbiting && activeMoveCoroutine == null)
+        {
+            currentOrbitAngle = Mathf.Repeat(currentOrbitAngle + kecepatanOrbit * Time.deltaTime, 360f);
+            CalculateOrbitPose(currentOrbitAngle, out Vector3 orbitPos, out Quaternion orbitRot);
+            transform.position = orbitPos;
+            transform.rotation = orbitRot;
+        }
+    }
+
+    Vector3 CalculateDefaultOrbitCenter()
+    {
+        if (orbitCenter != null)
+        {
+            return orbitCenter.position + orbitCenterOffset;
+        }
+
+        MeshRenderer[] renderers = FindObjectsOfType<MeshRenderer>();
+        bool hasBuildingBounds = false;
+        Bounds combinedBounds = new Bounds();
+
+        for (int i = 0; i < renderers.Length; i++)
+        {
+            // Abaikan gumpalan awan agar pusat orbit tetap fokus di tengah gedung utama
+            if (renderers[i].gameObject.name.StartsWith("CloudPuff_") ||
+                renderers[i].GetComponentInParent<LowPolyCloudBaseGenerator>() != null)
+            {
+                continue;
+            }
+
+            if (!hasBuildingBounds)
+            {
+                combinedBounds = renderers[i].bounds;
+                hasBuildingBounds = true;
+            }
+            else
+            {
+                combinedBounds.Encapsulate(renderers[i].bounds);
+            }
+        }
+
+        if (hasBuildingBounds)
+        {
+            return combinedBounds.center + orbitCenterOffset;
+        }
+
+        Vector3 sum = Vector3.zero;
+        int count = 0;
+        foreach (var angle in daftarAngle)
+        {
+            if (angle.targetPoint != null)
+            {
+                sum += angle.targetPoint.position;
+                count++;
+            }
+        }
+
+        if (count > 0)
+        {
+            return (sum / count) + orbitCenterOffset;
+        }
+
+        return orbitCenterOffset;
+    }
+
+    Vector3 GetOrbitCenterPosition()
+    {
+        return orbitCenter != null ? orbitCenter.position + orbitCenterOffset : resolvedOrbitCenter;
+    }
+
+    void CalculateOrbitPose(float angleDeg, out Vector3 position, out Quaternion rotation)
+    {
+        Vector3 center = GetOrbitCenterPosition();
+        float rad = angleDeg * Mathf.Deg2Rad;
+        Vector3 offset = new Vector3(Mathf.Sin(rad) * orbitRadius, orbitHeight, Mathf.Cos(rad) * orbitRadius);
+        position = center + offset;
+
+        if (aturRotasiXManual)
+        {
+            float yaw = Mathf.Abs(orbitRadius) > 0.0001f
+                ? Mathf.Atan2(-offset.x, -offset.z) * Mathf.Rad2Deg
+                : angleDeg + 180f;
+            rotation = Quaternion.Euler(rotasiXOrbit, yaw, 0f);
+        }
+        else
+        {
+            Vector3 lookDir = center - position;
+            rotation = lookDir.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(lookDir, Vector3.up) : transform.rotation;
+        }
+    }
+
     // Mengisi opsi Dropdown otomatis dari daftarAngle
     void SetupDropdown()
     {
         if (locationDropdown == null) return;
 
+        locationDropdown.onValueChanged.RemoveListener(OnDropdownChanged);
         locationDropdown.ClearOptions();
         List<string> options = new List<string>();
+
+        if (mulaiDenganOrbit360)
+        {
+            options.Add(namaModeOrbit);
+        }
 
         foreach (var angle in daftarAngle)
         {
@@ -71,18 +215,116 @@ public class CameraCurveSwitcher : MonoBehaviour
         }
 
         locationDropdown.AddOptions(options);
-        locationDropdown.value = 0;
+        locationDropdown.SetValueWithoutNotify(0);
         locationDropdown.RefreshShownValue();
 
         // Daftarkan event saat user memilih item di dropdown
-        locationDropdown.onValueChanged.AddListener(PindahKeIndex);
+        locationDropdown.onValueChanged.AddListener(OnDropdownChanged);
+    }
+
+    void OnDropdownChanged(int dropdownIndex)
+    {
+        if (mulaiDenganOrbit360)
+        {
+            if (dropdownIndex == 0)
+            {
+                MulaiOrbit360();
+            }
+            else
+            {
+                PindahKeIndex(dropdownIndex - 1);
+            }
+        }
+        else
+        {
+            PindahKeIndex(dropdownIndex);
+        }
+    }
+
+    void SyncDropdownUI()
+    {
+        if (locationDropdown == null) return;
+
+        int targetDropdownIndex = mulaiDenganOrbit360
+            ? (currentIndex < 0 ? 0 : currentIndex + 1)
+            : Mathf.Clamp(currentIndex, 0, Mathf.Max(0, daftarAngle.Count - 1));
+
+        if (locationDropdown.value != targetDropdownIndex)
+        {
+            locationDropdown.SetValueWithoutNotify(targetDropdownIndex);
+        }
+    }
+
+    // Mengaktifkan kembali mode kamera orbit 360° secara halus
+    public void MulaiOrbit360()
+    {
+        if (autoSwitchCoroutine != null)
+        {
+            StopCoroutine(autoSwitchCoroutine);
+            autoSwitchCoroutine = null;
+        }
+
+        if (isOrbiting && activeMoveCoroutine == null) return;
+
+        if (activeMoveCoroutine != null)
+        {
+            StopCoroutine(activeMoveCoroutine);
+            activeMoveCoroutine = null;
+        }
+
+        currentIndex = -1;
+        SyncDropdownUI();
+
+        Vector3 center = GetOrbitCenterPosition();
+        Vector3 dirFromCenter = transform.position - center;
+        if (new Vector2(dirFromCenter.x, dirFromCenter.z).sqrMagnitude > 0.0001f)
+        {
+            currentOrbitAngle = Mathf.Repeat(Mathf.Atan2(dirFromCenter.x, dirFromCenter.z) * Mathf.Rad2Deg, 360f);
+        }
+
+        activeMoveCoroutine = StartCoroutine(TransitionToOrbit());
+    }
+
+    IEnumerator TransitionToOrbit()
+    {
+        Vector3 startPos = transform.position;
+        Quaternion startRot = transform.rotation;
+
+        CalculateOrbitPose(currentOrbitAngle, out Vector3 targetPos, out Quaternion targetRot);
+
+        if (durasiKembaliOrbit <= 0f)
+        {
+            transform.position = targetPos;
+            transform.rotation = targetRot;
+            isOrbiting = true;
+            activeMoveCoroutine = null;
+            yield break;
+        }
+
+        float elapsed = 0f;
+        while (elapsed < durasiKembaliOrbit)
+        {
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / durasiKembaliOrbit);
+            float smoothT = Mathf.SmoothStep(0f, 1f, t);
+
+            transform.position = Vector3.Lerp(startPos, targetPos, smoothT);
+            transform.rotation = Quaternion.Slerp(startRot, targetRot, smoothT);
+
+            yield return null;
+        }
+
+        transform.position = targetPos;
+        transform.rotation = targetRot;
+        isOrbiting = true;
+        activeMoveCoroutine = null;
     }
 
     // Fungsi utama untuk dipanggil oleh Dropdown atau Button (berdasarkan Index)
     public void PindahKeIndex(int targetIndex)
     {
         if (targetIndex < 0 || targetIndex >= daftarAngle.Count) return;
-        if (targetIndex == currentIndex && activeMoveCoroutine == null) return;
+        if (!isOrbiting && targetIndex == currentIndex && activeMoveCoroutine == null) return;
 
         // Hentikan mode auto-switch jika user mengambil alih kontrol lewat UI
         if (autoSwitchCoroutine != null)
@@ -97,13 +339,9 @@ public class CameraCurveSwitcher : MonoBehaviour
             StopCoroutine(activeMoveCoroutine);
         }
 
+        isOrbiting = false;
         currentIndex = targetIndex;
-
-        // Sinkronkan tampilan teks Dropdown jika dipicu lewat tombol Next/Prev
-        if (locationDropdown != null && locationDropdown.value != targetIndex)
-        {
-            locationDropdown.SetValueWithoutNotify(targetIndex);
-        }
+        SyncDropdownUI();
 
         activeMoveCoroutine = StartCoroutine(MoveAlongCurve(daftarAngle[targetIndex]));
     }
@@ -111,6 +349,8 @@ public class CameraCurveSwitcher : MonoBehaviour
     // Fungsi opsional jika ingin memakai tombol UI "Next" & "Previous"
     public void PindahBerikutnya()
     {
+        if (daftarAngle.Count == 0) return;
+
         int nextIndex = currentIndex + 1;
         if (nextIndex >= daftarAngle.Count)
         {
@@ -122,10 +362,12 @@ public class CameraCurveSwitcher : MonoBehaviour
 
     public void PindahSebelumnya()
     {
+        if (daftarAngle.Count == 0) return;
+
         int prevIndex = currentIndex - 1;
         if (prevIndex < 0)
         {
-            if (loop) prevIndex = daftarAngle.Count - 1;
+            if (loop || currentIndex < 0) prevIndex = daftarAngle.Count - 1;
             else return;
         }
         PindahKeIndex(prevIndex);
@@ -133,6 +375,8 @@ public class CameraCurveSwitcher : MonoBehaviour
 
     IEnumerator AutoSwitchRoutine()
     {
+        if (daftarAngle.Count == 0) yield break;
+
         while (true)
         {
             yield return new WaitForSeconds(intervalPindah);
@@ -144,11 +388,9 @@ public class CameraCurveSwitcher : MonoBehaviour
                 else yield break;
             }
 
+            isOrbiting = false;
             currentIndex = nextIndex;
-            if (locationDropdown != null)
-            {
-                locationDropdown.SetValueWithoutNotify(nextIndex);
-            }
+            SyncDropdownUI();
 
             activeMoveCoroutine = StartCoroutine(MoveAlongCurve(daftarAngle[nextIndex]));
             yield return activeMoveCoroutine;
@@ -164,6 +406,14 @@ public class CameraCurveSwitcher : MonoBehaviour
 
         Vector3 p3 = path.targetPoint.position;
         Quaternion endRot = path.targetPoint.rotation;
+
+        if (path.durasiGerak <= 0f)
+        {
+            transform.position = p3;
+            transform.rotation = endRot;
+            activeMoveCoroutine = null;
+            yield break;
+        }
 
         Vector3 p1 = path.controlPoint1 != null ? path.controlPoint1.position : Vector3.Lerp(p0, p3, 0.33f);
         Vector3 p2 = path.controlPoint2 != null ? path.controlPoint2.position : Vector3.Lerp(p0, p3, 0.66f);
@@ -203,6 +453,26 @@ public class CameraCurveSwitcher : MonoBehaviour
 
     void OnDrawGizmos()
     {
+        if (mulaiDenganOrbit360)
+        {
+            Vector3 center = orbitCenter != null
+                ? orbitCenter.position + orbitCenterOffset
+                : (Application.isPlaying ? resolvedOrbitCenter : orbitCenterOffset);
+
+            Gizmos.color = Color.green;
+            Gizmos.DrawWireSphere(center, 0.5f);
+
+            int segments = 36;
+            Vector3 prevOrbitPoint = center + new Vector3(0f, orbitHeight, orbitRadius);
+            for (int step = 1; step <= segments; step++)
+            {
+                float rad = (step / (float)segments) * Mathf.PI * 2f;
+                Vector3 nextOrbitPoint = center + new Vector3(Mathf.Sin(rad) * orbitRadius, orbitHeight, Mathf.Cos(rad) * orbitRadius);
+                Gizmos.DrawLine(prevOrbitPoint, nextOrbitPoint);
+                prevOrbitPoint = nextOrbitPoint;
+            }
+        }
+
         if (daftarAngle == null || daftarAngle.Count < 2) return;
 
         for (int i = 0; i < daftarAngle.Count; i++)
