@@ -52,7 +52,8 @@ public class SmartLightingControlPanel : MonoBehaviour
     public Button btnSiklusWaktu;
     public TMP_Text txtSiklusWaktu;
 
-    [Header("Simulasi Sensor Lokal (Opsional, Saat ESP32 Offline)")]
+    [Header("Simulasi Sensor Lokal (Tetap Tersedia Saat ESP32 Online)")]
+    [Tooltip("Tetap tampil saat MQTT aktif; input simulasi hanya menjadi preview lokal dan tidak menimpa data hardware.")]
     public GameObject simulationContainer;
     public Button btnSimGelap;
     public TMP_Text txtSimGelap;
@@ -409,12 +410,6 @@ public class SmartLightingControlPanel : MonoBehaviour
         if (manager == null)
         {
             Debug.LogError("DigitalTwinManager tidak ditemukan; simulasi jalan tidak dapat dimulai.", this);
-            return;
-        }
-
-        if (manager.SudahTerimaDataMqtt)
-        {
-            Debug.LogWarning("Simulasi PIR lokal tidak dijalankan saat status PIR berasal dari MQTT.", this);
             return;
         }
 
@@ -775,12 +770,6 @@ public class SmartLightingControlPanel : MonoBehaviour
             return;
         }
 
-        if (manager.SudahTerimaDataMqtt)
-        {
-            Debug.LogWarning("Trigger PIR lokal tidak dijalankan saat status sensor berasal dari MQTT.", this);
-            return;
-        }
-
         if (terdeteksi)
         {
             activePirTriggers.Add(sumber);
@@ -877,22 +866,16 @@ public class SmartLightingControlPanel : MonoBehaviour
             }
         }
 
-        if (simulationContainer != null)
-        {
-            bool showSim = !manager.SudahTerimaDataMqtt;
-            if (simulationContainer.activeSelf != showSim)
-            {
-                simulationContainer.SetActive(showSim);
-                RebuildParentLayout(simulationContainer.transform);
-            }
-        }
-
         SmartLightingData data = manager.CurrentData;
         if (data == null)
         {
             if (txtMonitoringInfo != null)
             {
-                txtMonitoringInfo.text = $"Koneksi: {manager.StatusKoneksi}\nLux: -- lx  |  PIR: --";
+                txtMonitoringInfo.text =
+                    $"BH1750: -- lx  |  PIR: --\n" +
+                    $"Gedung 1 nyala: {manager.DurasiNyalaGedung1}\n" +
+                    $"Gedung 2 nyala: {manager.DurasiNyalaGedung2}\n" +
+                    $"Koneksi: {manager.StatusKoneksi}";
             }
             bool siang = manager.ApakahTerkunciMatiKarenaSiang;
             SetBuildingVisual(txtStatusG1, btnG1On, btnG1Off, btnG1Auto, false, siang ? "SIANG" : "AUTO", 0f, "AUTO");
@@ -900,8 +883,16 @@ public class SmartLightingControlPanel : MonoBehaviour
             return;
         }
 
-        localGelap = data.isGelap;
-        localPir = data.pir;
+        if (manager.SudahTerimaDataMqtt)
+        {
+            localGelap = manager.SimulasiLokalGelap;
+            localPir = manager.SimulasiLokalPir;
+        }
+        else
+        {
+            localGelap = data.isGelap;
+            localPir = data.pir;
+        }
 
         if (txtMonitoringInfo != null)
         {
@@ -909,7 +900,12 @@ public class SmartLightingControlPanel : MonoBehaviour
             string kondisiPir = data.pir == 1
                 ? "ADA GERAKAN"
                 : (data.latch ? "TAHAN 5s (LATCH)" : "DIAM / KOSONG");
-            txtMonitoringInfo.text = $"BH1750: {data.lux} lx ({kondisiCahaya})\nPIR SAW: {kondisiPir}\nKoneksi: {manager.StatusKoneksi}";
+            txtMonitoringInfo.text =
+                $"BH1750: {data.lux} lx ({kondisiCahaya})\n" +
+                $"PIR SAW: {kondisiPir}\n" +
+                $"Gedung 1 nyala: {manager.DurasiNyalaGedung1}\n" +
+                $"Gedung 2 nyala: {manager.DurasiNyalaGedung2}\n" +
+                $"Koneksi: {manager.StatusKoneksi}";
         }
 
         string modeG1 = data.gedung1 != null ? data.gedung1.mode : "AUTO";
@@ -921,11 +917,15 @@ public class SmartLightingControlPanel : MonoBehaviour
 
         if (txtSimGelap != null)
         {
-            txtSimGelap.text = localGelap ? "Ruangan: GELAP" : "Ruangan: TERANG";
+            txtSimGelap.text = manager.SudahTerimaDataMqtt
+                ? (localGelap ? "SIM: GELAP" : "SIM: TERANG")
+                : (localGelap ? "Ruangan: GELAP" : "Ruangan: TERANG");
         }
         if (txtSimPir != null)
         {
-            txtSimPir.text = (localPir == 1) ? "PIR: GERAKAN" : "PIR: DIAM";
+            txtSimPir.text = manager.SudahTerimaDataMqtt
+                ? ((localPir == 1) ? "SIM: GERAKAN" : "SIM: DIAM")
+                : ((localPir == 1) ? "PIR: GERAKAN" : "PIR: DIAM");
         }
         if (ubahWarnaTombolAktif)
         {

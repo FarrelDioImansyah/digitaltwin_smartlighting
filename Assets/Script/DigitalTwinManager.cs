@@ -37,11 +37,15 @@ public class DigitalTwinManager : MonoBehaviour
     public int luxGelapMasuk = 60;
     public int luxTerangMasuk = 350;
     private float timerTanpaGerakan = 0f;
+    private float durasiNyalaGedung1;
+    private float durasiNyalaGedung2;
     private bool localPrevIsGelap = false;
     private bool avatarDikendalikanSimulasiBerjalan;
     private bool statusGedung1Aktif = false;
     private bool statusGedung2Aktif = false;
     private SmartLightingData lastData;
+    private bool simulasiLokalGelap = true;
+    private int simulasiLokalPir;
 
     [Header("Mode Simulasi Lokal / Fallback")]
     [Tooltip("Izinkan tombol panel mengontrol lampu di scene secara lokal saat MQTT belum terhubung")]
@@ -80,8 +84,12 @@ public class DigitalTwinManager : MonoBehaviour
     public bool SudahTerimaDataMqtt { get; private set; } = false;
     public string StatusKoneksi { get; private set; } = "Menghubungkan...";
     public SmartLightingData CurrentData => lastData;
+    public bool SimulasiLokalGelap => simulasiLokalGelap;
+    public int SimulasiLokalPir => simulasiLokalPir;
     public bool IsGedung1Aktif => statusGedung1Aktif;
     public bool IsGedung2Aktif => statusGedung2Aktif;
+    public string DurasiNyalaGedung1 => FormatDurasi(durasiNyalaGedung1);
+    public string DurasiNyalaGedung2 => FormatDurasi(durasiNyalaGedung2);
     public bool ApakahTerkunciMatiKarenaSiang =>
         kunciLampuMatiSaatSiang &&
         atmosphereController != null &&
@@ -111,6 +119,8 @@ public class DigitalTwinManager : MonoBehaviour
             lastData.isGelap = atmosphereController.AdalahMalam;
             lastData.lux = atmosphereController.EstimasiLuxLuar;
         }
+        simulasiLokalGelap = lastData.isGelap;
+        simulasiLokalPir = lastData.pir;
         UpdateLogikaTimeoutUnity();
 
         StatusKoneksi = "Menghubungkan...";
@@ -161,6 +171,16 @@ public class DigitalTwinManager : MonoBehaviour
                 pingTimer = 0f;
                 websocket.Send(new byte[] { 0xC0, 0x00 });
             }
+        }
+
+        float deltaTime = Time.unscaledDeltaTime;
+        if (statusGedung1Aktif)
+        {
+            durasiNyalaGedung1 += deltaTime;
+        }
+        if (statusGedung2Aktif)
+        {
+            durasiNyalaGedung2 += deltaTime;
         }
 
         // ===== LOGIKA TIMER 10 DETIK DI UNITY =====
@@ -371,8 +391,17 @@ public class DigitalTwinManager : MonoBehaviour
 
         textStatusUI.text = $"Lux: {lastData.lux} lx ({(lastData.isGelap ? "GELAP" : "TERANG")})\n" +
                             $"PIR: {(lastData.pir == 1 ? "ADA GERAKAN" : "DIAM / KOSONG")}\n" +
-                            $"Gedung 1: {(statusGedung1Aktif ? "ON" : "OFF")} [{lastData.gedung1.mode}]{infoTimer}\n" +
-                            $"Gedung 2: {(statusGedung2Aktif ? "ON" : "OFF")} [{lastData.gedung2.mode}]";
+                            $"Gedung 1: {(statusGedung1Aktif ? "ON" : "OFF")} [{lastData.gedung1.mode}] | Nyala {DurasiNyalaGedung1}{infoTimer}\n" +
+                            $"Gedung 2: {(statusGedung2Aktif ? "ON" : "OFF")} [{lastData.gedung2.mode}] | Nyala {DurasiNyalaGedung2}";
+    }
+
+    private static string FormatDurasi(float durasiDetik)
+    {
+        int totalDetik = Mathf.FloorToInt(durasiDetik);
+        int jam = totalDetik / 3600;
+        int menit = (totalDetik % 3600) / 60;
+        int detik = totalDetik % 60;
+        return $"{jam:00}:{menit:00}:{detik:00}";
     }
 
     private void SetLampuGedung(Light[] lights, Renderer[] renderers, bool isOn)
@@ -459,6 +488,13 @@ public class DigitalTwinManager : MonoBehaviour
 
     public void SimulasikanSensorLokal(bool gelap, int pir)
     {
+        simulasiLokalGelap = gelap;
+        simulasiLokalPir = pir;
+        if (SudahTerimaDataMqtt)
+        {
+            return;
+        }
+
         EnsureLocalDataInitialized();
         lastData.isGelap = gelap;
         lastData.lux = gelap ? 20 : 620;
@@ -500,6 +536,7 @@ public class DigitalTwinManager : MonoBehaviour
         {
             lastData.isGelap = gelap;
         }
+        simulasiLokalGelap = lastData.isGelap;
 
         UpdateLogikaTimeoutUnity();
     }

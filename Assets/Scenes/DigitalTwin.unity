@@ -35460,7 +35460,7 @@ MonoBehaviour:
   m_OnCullStateChanged:
     m_PersistentCalls:
       m_Calls: []
-  m_text: SIMULASI SENSOR LOKAL (SAAT OFFLINE)
+  m_text: SIMULASI SENSOR LOKAL (PREVIEW)
   m_isRightToLeft: 0
   m_fontAsset: {fileID: 11400000, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
   m_sharedMaterial: {fileID: 2180264, guid: 8f586378b4e144a9851e7b34d9b748ee, type: 2}
@@ -188467,7 +188467,7 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   m_IgnoreLayout: 0
   m_MinWidth: -1
-  m_MinHeight: 44
+  m_MinHeight: 76
   m_PreferredWidth: -1
   m_PreferredHeight: -1
   m_FlexibleWidth: -1
