@@ -8,8 +8,8 @@ Material:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_Name: Custom_Floor9LobbyGlossyUnlit
-  m_Shader: {fileID: 4800000, guid: 7bc9ffa25e5a51749b9a79563d02f997, type: 3}
-  m_Parent: {fileID: 0}
+  m_Shader: {fileID: 4800000, guid: 96ba099474702f6408944b272afc9d10, type: 3}
+  m_Parent: {fileID: 2100000, guid: 153249840fdcb184893b2f0be91a9afc, type: 2}
   m_ModifiedSerializedProperties: 0
   m_ValidKeywords: []
   m_InvalidKeywords: []
@@ -25,24 +25,13 @@ Material:
     m_TexEnvs: []
     m_Ints: []
     m_Floats:
-    - _FresnelPower: 3
-    - _GlossReflect: 0.45
-    - _GraniteContrast: 0.14
-    - _GraniteScale: 35
+    - _GlossStrength: 0.16
     - _GroutWidth: 0.008
-    - _MarbleScale: 2.2
-    - _SpeckleDensity: 0.45
-    - _SpecularIntensity: 0.3
     - _SwapAxis: 0
     - _TileSize: 0.9
-    - _VeinOpacity: 0.55
-    - _VeinSharpness: 32
     m_Colors:
     - _BlackColor: {r: 0.06999998, g: 0.06999998, b: 0.079999976, a: 1}
-    - _BrownCloud: {r: 0.20999995, g: 0.16999996, b: 0.14999998, a: 1}
     - _BrownColor: {r: 0.30980393, g: 0.30980393, b: 0.29803923, a: 1}
-    - _CreamCloud: {r: 0.72, g: 0.7, b: 0.65, a: 1}
     - _CreamColor: {r: 0.82, g: 0.81, b: 0.76, a: 1}
     - _GroutColor: {r: 0.23999995, g: 0.21999997, b: 0.19999996, a: 1}
-    - _WhiteVein: {r: 0.75, g: 0.76, b: 0.78, a: 1}
   m_BuildTextureStacks: []

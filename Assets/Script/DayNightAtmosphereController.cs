@@ -397,7 +397,7 @@ public class DayNightAtmosphereController : MonoBehaviour
 
     public void ToggleSiklusAtauSensor()
     {
-        if (manager != null && manager.SudahTerimaDataMqtt)
+        if (manager != null && manager.HardwareMqttAktif)
         {
             ikutiSensorBH1750SaatOnline = !ikutiSensorBH1750SaatOnline;
             siklusOtomatis = false;
@@ -511,7 +511,7 @@ public class DayNightAtmosphereController : MonoBehaviour
 
     private void SyncToLocalSensorIfNeeded(bool force)
     {
-        if (!sinkronKeSensorLokal || manager == null || manager.SudahTerimaDataMqtt) return;
+        if (!sinkronKeSensorLokal || manager == null || manager.HardwareMqttAktif) return;
 
         bool gelap = AdalahMalam;
         int lux = EstimasiLuxLuar;

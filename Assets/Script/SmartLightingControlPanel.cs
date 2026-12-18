@@ -395,7 +395,7 @@ public class SmartLightingControlPanel : MonoBehaviour
         localPir = (localPir == 1) ? 0 : 1;
         if (manager != null)
         {
-            manager.SimulasikanSensorLokal(localGelap, localPir);
+            manager.SetSimulasiPirDariUnity(localPir == 1);
         }
         RefreshUI();
     }
@@ -492,7 +492,7 @@ public class SmartLightingControlPanel : MonoBehaviour
         Vector3[] rute = BuatRuteMasukKeluarPIR(posisiSpawnKarakter, tujuan);
         activePirTriggers.Clear();
         localPir = 0;
-        manager.SimulasikanSensorLokal(localGelap, localPir);
+        manager.SetSimulasiPirDariUnity(false);
         RefreshUI();
         simulasiGerakanCoroutine = StartCoroutine(JalankanRuteSimulasi(rute));
     }
@@ -787,7 +787,7 @@ public class SmartLightingControlPanel : MonoBehaviour
         localPir = status;
         if (manager != null)
         {
-            manager.SimulasikanSensorLokal(localGelap, localPir);
+            manager.SetSimulasiPirDariUnity(localPir == 1);
         }
         RefreshUI();
     }
@@ -849,7 +849,7 @@ public class SmartLightingControlPanel : MonoBehaviour
 
         if (txtKoneksiBadge != null)
         {
-            if (manager.SudahTerimaDataMqtt)
+            if (manager.IsMqttConnected && manager.SudahTerimaDataMqtt)
             {
                 txtKoneksiBadge.text = "ESP32 Aktif";
                 txtKoneksiBadge.color = new Color(0.32f, 0.90f, 0.52f, 1f);
@@ -859,9 +859,19 @@ public class SmartLightingControlPanel : MonoBehaviour
                 txtKoneksiBadge.text = "Broker OK";
                 txtKoneksiBadge.color = new Color(0.98f, 0.80f, 0.25f, 1f);
             }
+            else if (manager.SudahTerimaDataMqtt)
+            {
+                txtKoneksiBadge.text = "Data Lama";
+                txtKoneksiBadge.color = new Color(0.98f, 0.55f, 0.25f, 1f);
+            }
+            else if (manager.StatusKoneksi == "Terputus" || manager.StatusKoneksi == "Error Koneksi")
+            {
+                txtKoneksiBadge.text = "Terputus";
+                txtKoneksiBadge.color = new Color(0.98f, 0.45f, 0.40f, 1f);
+            }
             else
             {
-                txtKoneksiBadge.text = "Lokal";
+                txtKoneksiBadge.text = manager.StatusKoneksi == "Menghubungkan..." ? "Menghubungkan" : "Lokal";
                 txtKoneksiBadge.color = new Color(0.75f, 0.80f, 0.88f, 1f);
             }
         }
@@ -883,7 +893,7 @@ public class SmartLightingControlPanel : MonoBehaviour
             return;
         }
 
-        if (manager.SudahTerimaDataMqtt)
+        if (manager.HardwareMqttAktif)
         {
             localGelap = manager.SimulasiLokalGelap;
             localPir = manager.SimulasiLokalPir;
@@ -897,9 +907,9 @@ public class SmartLightingControlPanel : MonoBehaviour
         if (txtMonitoringInfo != null)
         {
             string kondisiCahaya = data.isGelap ? "GELAP" : "TERANG";
-            string kondisiPir = data.pir == 1
-                ? "ADA GERAKAN"
-                : (data.latch ? "TAHAN 5s (LATCH)" : "DIAM / KOSONG");
+            string kondisiPir = data.pirSimulasi
+                ? (data.pir == 1 ? "GERAKAN FISIK + UNITY" : "SIMULASI UNITY")
+                : (data.pir == 1 ? "ADA GERAKAN" : (data.latch ? "TAHAN 5s (LATCH)" : "DIAM / KOSONG"));
             txtMonitoringInfo.text =
                 $"BH1750: {data.lux} lx ({kondisiCahaya})\n" +
                 $"PIR SAW: {kondisiPir}\n" +
@@ -917,13 +927,13 @@ public class SmartLightingControlPanel : MonoBehaviour
 
         if (txtSimGelap != null)
         {
-            txtSimGelap.text = manager.SudahTerimaDataMqtt
+            txtSimGelap.text = manager.HardwareMqttAktif
                 ? (localGelap ? "SIM: GELAP" : "SIM: TERANG")
                 : (localGelap ? "Ruangan: GELAP" : "Ruangan: TERANG");
         }
         if (txtSimPir != null)
         {
-            txtSimPir.text = manager.SudahTerimaDataMqtt
+            txtSimPir.text = manager.HardwareMqttAktif
                 ? ((localPir == 1) ? "SIM: GERAKAN" : "SIM: DIAM")
                 : ((localPir == 1) ? "PIR: GERAKAN" : "PIR: DIAM");
         }
@@ -942,7 +952,7 @@ public class SmartLightingControlPanel : MonoBehaviour
             if (atmosphere == null) return;
         }
 
-        bool mqttOnline = manager != null && manager.SudahTerimaDataMqtt;
+        bool mqttOnline = manager != null && manager.HardwareMqttAktif;
         bool syncSensorAktif = mqttOnline && atmosphere.ikutiSensorBH1750SaatOnline;
         bool autoAktif = mqttOnline ? syncSensorAktif : atmosphere.siklusOtomatis;
 

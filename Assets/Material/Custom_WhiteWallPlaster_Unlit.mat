@@ -22,20 +22,14 @@ Material:
   m_LockedProperties: 
   m_SavedProperties:
     serializedVersion: 3
-    m_TexEnvs:
-    - _MainTex:
-        m_Texture: {fileID: 0}
-        m_Scale: {x: 1, y: 1}
-        m_Offset: {x: 0, y: 0}
+    m_TexEnvs: []
     m_Ints: []
     m_Floats:
-    - _Brightness: 0.92
-    - _BumpStrength: 0.95
-    - _Contrast: 1.35
-    - _FineGrain: 0.002
+    - _BumpStrength: 0.85
+    - _FineGrain: 0.03
     - _Scale: 35
     m_Colors:
-    - _LightDir: {r: -2.62, g: -19.72, b: -3.43, a: 3.58}
+    - _LightDir: {r: -0.4, g: 0.7, b: 0.6, a: 0}
     - _ShadowColor: {r: 0.87, g: 0.87, b: 0.86, a: 1}
-    - _WallColor: {r: 1, g: 1, b: 1, a: 1}
+    - _WallColor: {r: 0.95, g: 0.95, b: 0.94, a: 1}
   m_BuildTextureStacks: []

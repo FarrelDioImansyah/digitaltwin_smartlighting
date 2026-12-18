@@ -18,6 +18,7 @@ public class SmartLightingData
     public int lux;
     public bool isGelap;
     public int pir;
+    public bool pirSimulasi;
     public bool latch;
     public GedungStatus gedung1;
     public GedungStatus gedung2;
@@ -67,7 +68,7 @@ public class DigitalTwinManager : MonoBehaviour
     public DayNightAtmosphereController atmosphereController;
     [Tooltip("Jika aktif, suasana langit Siang/Sore/Malam ikut berubah otomatis mengikuti sensor BH1750 ESP32 (MQTT)")]
     public bool sinkronSuasanaDariSensorMqtt = true;
-    [Tooltip("Jika suasana di Unity sedang Siang, seluruh lampu gedung di Unity otomatis tidak menyala (OFF)")]
+    [Tooltip("Di mode lokal, suasana Siang mematikan lampu otomatis. Saat MQTT aktif, status ESP32 menjadi sumber utama.")]
     public bool kunciLampuMatiSaatSiang = true;
 
     [Header("Material Emission")]
@@ -79,9 +80,16 @@ public class DigitalTwinManager : MonoBehaviour
 
     private WebSocket websocket;
     private float pingTimer = 0f;
+    private float mqttReconnectTimer;
+    private bool mqttConnecting;
+    private const float MqttReconnectInterval = 5f;
+    private const float UnityPirPulseInterval = 1f;
+    private float unityPirPulseTimer;
+    private bool unityPirSimulationActive;
 
     public bool IsMqttConnected => websocket != null && websocket.State == WebSocketState.Open;
     public bool SudahTerimaDataMqtt { get; private set; } = false;
+    public bool HardwareMqttAktif => IsMqttConnected && SudahTerimaDataMqtt;
     public string StatusKoneksi { get; private set; } = "Menghubungkan...";
     public SmartLightingData CurrentData => lastData;
     public bool SimulasiLokalGelap => simulasiLokalGelap;
@@ -91,6 +99,7 @@ public class DigitalTwinManager : MonoBehaviour
     public string DurasiNyalaGedung1 => FormatDurasi(durasiNyalaGedung1);
     public string DurasiNyalaGedung2 => FormatDurasi(durasiNyalaGedung2);
     public bool ApakahTerkunciMatiKarenaSiang =>
+        !HardwareMqttAktif &&
         kunciLampuMatiSaatSiang &&
         atmosphereController != null &&
         atmosphereController.isActiveAndEnabled &&
@@ -100,7 +109,7 @@ public class DigitalTwinManager : MonoBehaviour
             ? Mathf.Max(0f, durasiTimeoutGerakan - timerTanpaGerakan)
             : 0f;
 
-    async void Start()
+    void Start()
     {
         if (atmosphereController == null)
         {
@@ -123,35 +132,7 @@ public class DigitalTwinManager : MonoBehaviour
         simulasiLokalPir = lastData.pir;
         UpdateLogikaTimeoutUnity();
 
-        StatusKoneksi = "Menghubungkan...";
-        websocket = new WebSocket(brokerUrl, new List<string> { "mqtt" });
-
-        websocket.OnOpen += () => {
-            Debug.Log("[Unity MQTT] Terhubung ke HiveMQ Broker!");
-            StatusKoneksi = "Terhubung (MQTT)";
-            SendMqttConnect();
-            SendMqttSubscribe(topicStatus);
-        };
-
-        websocket.OnError += (e) => {
-            Debug.LogError("[Unity MQTT] Error: " + e);
-            StatusKoneksi = "Error Koneksi";
-        };
-        websocket.OnClose += (e) => {
-            Debug.Log("[Unity MQTT] Koneksi ditutup.");
-            StatusKoneksi = "Terputus";
-        };
-        websocket.OnMessage += (bytes) => ParseMqttPacket(bytes);
-
-        try
-        {
-            await websocket.Connect();
-        }
-        catch (Exception ex)
-        {
-            Debug.LogWarning("[Unity MQTT] Gagal connect ke broker: " + ex.Message);
-            StatusKoneksi = "Mode Lokal (Offline)";
-        }
+        ConnectMqtt();
     }
 
     void Update()
@@ -162,6 +143,36 @@ public class DigitalTwinManager : MonoBehaviour
             websocket.DispatchMessageQueue();
         }
 #endif
+        if (websocket == null || websocket.State == WebSocketState.Closed)
+        {
+            if (!mqttConnecting)
+            {
+                mqttReconnectTimer += Time.unscaledDeltaTime;
+                if (mqttReconnectTimer >= MqttReconnectInterval)
+                {
+                    mqttReconnectTimer = 0f;
+                    ConnectMqtt();
+                }
+            }
+        }
+        else
+        {
+            mqttReconnectTimer = 0f;
+        }
+
+        if (unityPirSimulationActive)
+        {
+            unityPirPulseTimer += Time.unscaledDeltaTime;
+            if (unityPirPulseTimer >= UnityPirPulseInterval)
+            {
+                unityPirPulseTimer = 0f;
+                if (IsMqttConnected)
+                {
+                    KirimPerintahKeESP32("PIR_SIM_PULSE");
+                }
+            }
+        }
+
         // Keep-alive PING setiap 20 detik
         if (websocket != null && websocket.State == WebSocketState.Open)
         {
@@ -187,12 +198,55 @@ public class DigitalTwinManager : MonoBehaviour
         UpdateLogikaTimeoutUnity();
     }
 
+    private async void ConnectMqtt()
+    {
+        if (mqttConnecting)
+        {
+            return;
+        }
+
+        mqttConnecting = true;
+        StatusKoneksi = "Menghubungkan...";
+        try
+        {
+            websocket = new WebSocket(brokerUrl, new List<string> { "mqtt" });
+            websocket.OnOpen += () => {
+                Debug.Log("[Unity MQTT] Terhubung ke HiveMQ Broker!");
+                StatusKoneksi = "Terhubung (MQTT)";
+                SendMqttConnect();
+                SendMqttSubscribe(topicStatus);
+            };
+
+            websocket.OnError += (e) => {
+                Debug.LogError("[Unity MQTT] Error: " + e);
+                StatusKoneksi = "Error Koneksi";
+            };
+            websocket.OnClose += (e) => {
+                Debug.Log("[Unity MQTT] Koneksi ditutup.");
+                StatusKoneksi = "Terputus";
+                mqttReconnectTimer = 0f;
+            };
+            websocket.OnMessage += (bytes) => ParseMqttPacket(bytes);
+
+            await websocket.Connect();
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning("[Unity MQTT] Gagal connect ke broker: " + ex.Message);
+            StatusKoneksi = "Mode Lokal (Offline)";
+        }
+        finally
+        {
+            mqttConnecting = false;
+        }
+    }
+
     private void UpdateLogikaTimeoutUnity()
     {
         if (lastData == null) return;
         EnsureDataStructures(lastData);
 
-        if (SudahTerimaDataMqtt)
+        if (HardwareMqttAktif)
         {
             // ===== MODE ONLINE (MENGIKUTI STATUS REAL-TIME ESP32-S3) =====
             statusGedung1Aktif = lastData.gedung1.relay;
@@ -283,7 +337,7 @@ public class DigitalTwinManager : MonoBehaviour
             statusGedung1Aktif = false;
             statusGedung2Aktif = false;
             timerTanpaGerakan = 0f;
-            if (!SudahTerimaDataMqtt)
+            if (!HardwareMqttAktif)
             {
                 lastData.gedung1.relay = false;
                 lastData.gedung2.relay = false;
@@ -298,7 +352,7 @@ public class DigitalTwinManager : MonoBehaviour
 
         if (avatarManusiaSelasar != null && !avatarDikendalikanSimulasiBerjalan)
         {
-            bool adaOrangDiKoridor = !siangDiUnity && (SudahTerimaDataMqtt
+            bool adaOrangDiKoridor = !siangDiUnity && (HardwareMqttAktif
                 ? (lastData.pir == 1 || lastData.latch)
                 : (lastData.pir == 1 || (statusGedung1Aktif && lastData.gedung1.mode == "AUTO")));
             avatarManusiaSelasar.SetActive(adaOrangDiKoridor);
@@ -435,7 +489,7 @@ public class DigitalTwinManager : MonoBehaviour
         }
 
         bool bolehSimulasiLokal = (!IsMqttConnected && izinkanKontrolLokalSaatOffline) ||
-                                  (previewLokalJikaBelumAdaDataESP32 && !SudahTerimaDataMqtt);
+                                  (previewLokalJikaBelumAdaDataESP32 && !HardwareMqttAktif);
         if (!bolehSimulasiLokal) return;
 
         EnsureLocalDataInitialized();
@@ -490,7 +544,7 @@ public class DigitalTwinManager : MonoBehaviour
     {
         simulasiLokalGelap = gelap;
         simulasiLokalPir = pir;
-        if (SudahTerimaDataMqtt)
+        if (HardwareMqttAktif)
         {
             return;
         }
@@ -499,6 +553,7 @@ public class DigitalTwinManager : MonoBehaviour
         lastData.isGelap = gelap;
         lastData.lux = gelap ? 20 : 620;
         lastData.pir = pir;
+        lastData.pirSimulasi = pir == 1;
 
         if (atmosphereController != null && atmosphereController.isActiveAndEnabled)
         {
@@ -512,6 +567,23 @@ public class DigitalTwinManager : MonoBehaviour
         UpdateLogikaTimeoutUnity();
     }
 
+    public void SetSimulasiPirDariUnity(bool aktif)
+    {
+        simulasiLokalPir = aktif ? 1 : 0;
+        unityPirSimulationActive = aktif;
+        unityPirPulseTimer = 0f;
+
+        if (aktif && IsMqttConnected)
+        {
+            KirimPerintahKeESP32("PIR_SIM_PULSE");
+        }
+
+        if (!HardwareMqttAktif)
+        {
+            SimulasikanSensorLokal(simulasiLokalGelap, simulasiLokalPir);
+        }
+    }
+
     public void AturAvatarSimulasiBerjalan(bool aktif)
     {
         avatarDikendalikanSimulasiBerjalan = aktif;
@@ -519,7 +591,7 @@ public class DigitalTwinManager : MonoBehaviour
 
     public void SinkronkanSuasanaLokal(int luxBaru, bool gelap)
     {
-        if (SudahTerimaDataMqtt) return;
+        if (HardwareMqttAktif) return;
         EnsureLocalDataInitialized();
         lastData.lux = luxBaru;
 
